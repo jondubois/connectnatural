@@ -127,15 +127,33 @@ def run():
     must_create(ADMIN_KEY, 'GroupMembership', {
         'groupId': ADMIN_GROUP_ID, 'accountId': reviewer_account})
 
+    # A profile's id is its owner's account id, so one account has one profile for good.
+    for label, forged in (("under somebody else's account", patient_account),
+                          ('under a made-up id', str(uuid.uuid4()))):
+        _, status, _ = create(clinician, 'Clinician', {'id': forged, 'displayName': 'TEMP TEST - IGNORE'})
+        refused(f'clinician cannot create a profile {label}', status, 'Clinician', forged)
     profile = must_create(clinician, 'Clinician', {
-        'accountId': clinician_account, 'displayName': 'TEMP TEST - IGNORE'})
-    document = {'accountId': clinician_account, 'clinicianId': profile,
-                'type': 'degree', 'documentName': 'TEMP TEST'}
+        'id': clinician_account, 'displayName': 'TEMP TEST - IGNORE'})
+    status, _ = call(clinician, 'PUT', f'{SERVICE_API}/Clinician/{profile}', {'id': patient_account})
+    exists, _ = call(ADMIN_KEY, 'GET', f'{SERVICE_API}/Clinician/{patient_account}')
+    check('clinician cannot hand their profile to another account', status >= 400 and exists == 404,
+          f'HTTP {status}, then GET {exists}')
+
+    document = {'accountId': clinician_account, 'type': 'degree', 'documentName': 'TEMP TEST'}
+    # What a profile shows is found by accountId, which nobody can forge.
+    hours = {'accountId': clinician_account, 'kind': 'weekly', 'startMinuteOfWeek': 540,
+             'endMinuteOfWeek': 600, 'active': True}
+    for model, value in (('Document', document), ('Availability', hours)):
+        forged, status, _ = create(stranger, model, value)
+        refused(f"stranger cannot add {model} records to somebody else's profile", status, model, forged)
+    block = must_create(clinician, 'Availability', {**hours, 'utcHourKeys': '0-09'})
+    denied('stranger', stranger, 'Availability', block, 'startMinuteOfWeek', 600)
+    reaches('hours reach the profile for search', 'Clinician', profile, 'utcHours', '0-09')
     doc = must_create(clinician, 'Document', document)
     booking = {
         'accountId': clinician_account,
         'patientAccountId': patient_account, 'clinicianAccountId': clinician_account,
-        'clinicianId': profile, 'timeSlotId': str(uuid.uuid4()),
+        'timeSlotId': str(uuid.uuid4()),
         'startAt': 1, 'endAt': 2, 'amount': 10000}
     # Users cannot create one, so this stands in for the createBooking cloud function.
     appointment = must_create(ADMIN_KEY, 'Appointment', booking)
@@ -201,7 +219,7 @@ def run():
         check(f'createBooking refuses {label}', status == 401, f'HTTP {status}')
 
     # A slot is what takes a time out of the calendar, so it too only comes from createBooking.
-    taken = {'accountId': clinician_account, 'clinicianId': profile, 'startAt': 1, 'endAt': 2,
+    taken = {'accountId': clinician_account, 'startAt': 1, 'endAt': 2,
              'status': 'booked', 'appointmentId': appointment}
     for label, who, owner in (('stranger', stranger, stranger_account),
                               ('patient', patient, f'{patient_account},{clinician_account}'),
@@ -251,7 +269,7 @@ def run():
         check(f'stranger cannot list the appointments of the {who}', status == 403, f'HTTP {status}')
 
     # Listing: a practitioner can neither write the decision nor forge the admin record.
-    settings = {'clinicianId': profile, 'listingStatus': 'suspended'}
+    settings = {'listingStatus': 'suspended'}
     _, status, _ = create(clinician, 'ClinicianAdminSettings', {
         'id': profile, **settings, 'groupId': ADMIN_GROUP_ID})
     refused('clinician cannot create their own admin settings', status,
@@ -265,8 +283,8 @@ def run():
     refused('clinician cannot create admin settings under their own group', status,
             'ClinicianAdminSettings', profile)
     denied('clinician', clinician, 'Clinician', profile, 'listingNote', 'written by owner')
-    profile2, status, _ = create(clinician, 'Clinician', {
-        'accountId': clinician_account, 'displayName': 'TEMP TEST - IGNORE',
+    profile2, status, _ = create(stranger, 'Clinician', {
+        'id': stranger_account, 'displayName': 'TEMP TEST - IGNORE',
         'listingStatus': 'pending_review'})
     check('clinician cannot choose a listingStatus when creating a profile',
           status == 403 or (status == 201 and stored('Clinician', profile2, 'listingStatus') == 'draft'),
@@ -286,7 +304,7 @@ def run():
     status, _ = call(clinician, 'GET', f'{SERVICE_API}/ClinicianAdminSettings/{profile}')
     check('clinician cannot read admin settings', status == 403, f'HTTP {status}')
     view = (f'{SERVICE_API}/ClinicianAdminSettings?view=clinicianView'
-            f'&viewParams[clinicianId]={profile}&viewParams[groupId]={ADMIN_GROUP_ID}')
+            f'&viewParams[id]={profile}&viewParams[groupId]={ADMIN_GROUP_ID}')
     status, res = call(reviewer, 'GET', view)
     check('reviewer can look settings up by clinician (admin page)',
           status == 200 and len(res['data']) == 1, f'HTTP {status} {res}')

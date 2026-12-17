@@ -44,7 +44,7 @@ for row in rows:
     if start is None or end is None:
         orphaned += 1
         continue
-    cid = row.get('clinicianId')
+    cid = row.get('accountId')
     if cid not in clinicians:
         clinicians[cid] = call('GET', f'Clinician/{cid}')
     clinician = clinicians[cid]

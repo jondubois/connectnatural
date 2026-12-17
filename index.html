@@ -659,7 +659,7 @@
 
     // Only the times already taken are stored, so this is a small set.
     window.slotWeekParams = function (clinicianId, offsetDays) {
-      return 'clinicianId=' + clinicianId +
+      return 'accountId=' + clinicianId +
         ',fromAt:number=' + window.dayStartAt(offsetDays) +
         ',toAt:number=' + window.dayStartAt(offsetDays + SPAN) +
         ',query=status contains held|booked';
@@ -788,10 +788,6 @@
 
     function openTimes(home, taken) {
       var minutes = Number(home.dataset.minutes);
-      // Any user can create a block naming this practitioner; only their own count.
-      var blocks = (home.availabilityBlocks || []).filter(function (block) {
-        return block.accountId === home.dataset.accountId;
-      });
       // Overlap rather than an equal start: the practitioner may have changed their hours
       // or the length since the other booking was made.
       var free = function (instant) {
@@ -803,7 +799,7 @@
       // The last week overlaps the end of the horizon; stop at it, not at the column.
       var to = Math.min(window.dayStartAt(picked.offset + SPAN),
                         window.dayStartAt(HORIZON_DAYS));
-      return instantsFrom(blocks, home.dataset.zone, minutes, from, to)
+      return instantsFrom(home.availabilityBlocks || [], home.dataset.zone, minutes, from, to)
         .filter(free)
         .map(function (instant) {
           return { startAt: instant, endAt: instant + minutes * 60000 };
@@ -1854,8 +1850,8 @@
                 type-alias="Doc"
                 collection-fields="type,institution,documentName,yearAwarded,reviewStatus"
                 collection-view="clinicianView"
-                collection-view-params="clinicianId={{Clinician.id}}"
-                collection-view-primary-fields="clinicianId"
+                collection-view-params="accountId={{Clinician.id}}"
+                collection-view-primary-fields="accountId"
                 collection-page-size="20"
               >
                 <template slot="item">
@@ -1899,7 +1895,7 @@
         <model-viewer
           model-type="Clinician"
           model-id="{{clinicianId}}"
-          model-fields="accountId,displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
+          model-fields="displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
         >
           <template slot="item">
             <p class="small"><a href="#/p/{{Clinician.id}}">&larr; Back to the profile</a></p>
@@ -1922,13 +1918,12 @@
                 class="avail-source"
                 collection-type="Availability"
                 type-alias="Avail"
-                collection-fields="accountId,kind,active,startMinuteOfWeek,endMinuteOfWeek,date,startMinuteOfDay,endMinuteOfDay,effectiveFrom,effectiveUntil"
-                collection-view="clinicianView"
-                collection-view-params="clinicianId={{Clinician.id}}"
-                collection-view-primary-fields="clinicianId"
+                collection-fields="kind,active,startMinuteOfWeek,endMinuteOfWeek,date,startMinuteOfDay,endMinuteOfDay,effectiveFrom,effectiveUntil"
+                collection-view="accountView"
+                collection-view-params="accountId={{Clinician.id}}"
+                collection-view-primary-fields="accountId"
                 collection-page-size="200"
                 data-clinician-id="{{Clinician.id}}"
-                data-account-id="{{Clinician.accountId}}"
                 data-name="{{Clinician.displayName}}"
                 data-zone="{{Clinician.timezone}}"
                 data-minutes="{{Clinician.consultationMinutes}}"
@@ -1942,7 +1937,7 @@
                     collection-fields="startAt,endAt,status"
                     collection-view="clinicianRangeView"
                     collection-view-params="{{slotWeekParams(Clinician.id, 0)}}"
-                    collection-view-primary-fields="clinicianId"
+                    collection-view-primary-fields="accountId"
                     collection-page-size="200"
                     data-clinician-id="{{Clinician.id}}"
                   >
@@ -2082,7 +2077,7 @@
         <model-viewer
           model-type="Clinician"
           model-id="{{clinicianId}}"
-          model-fields="accountId,displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
+          model-fields="displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
           type-alias="C"
         >
           <template slot="item">{{{paymentPrompt(C)}}}</template>
@@ -2101,7 +2096,7 @@
         <model-viewer
           model-type="Clinician"
           model-id="{{clinicianId}}"
-          model-fields="accountId,displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
+          model-fields="displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
           type-alias="C"
         >
           <template slot="item">{{{bookingConfirmation(C)}}}</template>
@@ -2165,10 +2160,10 @@
           <template slot="content">
             <collection-viewer
               collection-type="Clinician"
-              collection-fields="accountId"
+              collection-fields="id"
               collection-view="accountView"
-              collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-              collection-view-primary-fields="accountId"
+              collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+              collection-view-primary-fields="id"
               collection-page-size="1"
             >
               <!-- A Clinician record exists: the practitioner dashboard. -->
@@ -2447,7 +2442,7 @@
                         <collection-viewer
                           collection-type="Appointment"
                           type-alias="Appt"
-                          collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                          collection-fields="startAt,endAt,status,accountId,declineReason,amount,currency"
                           collection-view="patientView"
                           collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
                           collection-view-primary-fields="accountId"
@@ -2456,11 +2451,11 @@
                           <template slot="item">
                             <div class="row">
                               <div class="grow">
-                                <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                <div class="t"><a href="#/p/{{Appt.accountId}}"><model-text
+                                  model-type="Clinician" model-id="{{Appt.accountId}}"
                                   model-field="displayName" default-value="This practitioner"></model-text></a></div>
                                 <div class="d"><model-text
-                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-type="Clinician" model-id="{{Appt.accountId}}"
                                   model-field="professionalTitle"></model-text></div>
                                 <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}} ({{C.timezone || viewerTimeZone()}})</div>
                                 <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
@@ -2486,7 +2481,7 @@
                         <collection-viewer
                           collection-type="Appointment"
                           type-alias="Appt"
-                          collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                          collection-fields="startAt,endAt,status,accountId,declineReason,amount,currency"
                           collection-view="patientView"
                           collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
                           collection-view-primary-fields="accountId"
@@ -2495,11 +2490,11 @@
                           <template slot="item">
                             <div class="row">
                               <div class="grow">
-                                <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                <div class="t"><a href="#/p/{{Appt.accountId}}"><model-text
+                                  model-type="Clinician" model-id="{{Appt.accountId}}"
                                   model-field="displayName" default-value="This practitioner"></model-text></a></div>
                                 <div class="d"><model-text
-                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-type="Clinician" model-id="{{Appt.accountId}}"
                                   model-field="professionalTitle"></model-text></div>
                                 <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}} ({{C.timezone || viewerTimeZone()}})</div>
                                 <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
@@ -2572,7 +2567,7 @@
                     <collection-viewer
                       collection-type="Appointment"
                       type-alias="Appt"
-                      collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                      collection-fields="startAt,endAt,status,accountId,declineReason,amount,currency"
                       collection-view="patientView"
                       collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
                       collection-view-primary-fields="accountId"
@@ -2586,11 +2581,11 @@
                              .row:first-child is what draws the separators. -->
                         <div class="row">
                           <div class="grow">
-                            <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                            <div class="t"><a href="#/p/{{Appt.accountId}}"><model-text
+                              model-type="Clinician" model-id="{{Appt.accountId}}"
                               model-field="displayName" default-value="This practitioner"></model-text></a></div>
                             <div class="d"><model-text
-                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-type="Clinician" model-id="{{Appt.accountId}}"
                               model-field="professionalTitle"></model-text></div>
                             <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
                             <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
@@ -2616,7 +2611,7 @@
                     <collection-viewer
                       collection-type="Appointment"
                       type-alias="Appt"
-                      collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                      collection-fields="startAt,endAt,status,accountId,declineReason,amount,currency"
                       collection-view="patientView"
                       collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
                       collection-view-primary-fields="accountId"
@@ -2625,11 +2620,11 @@
                       <template slot="item">
                         <div class="row">
                           <div class="grow">
-                            <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                            <div class="t"><a href="#/p/{{Appt.accountId}}"><model-text
+                              model-type="Clinician" model-id="{{Appt.accountId}}"
                               model-field="displayName" default-value="This practitioner"></model-text></a></div>
                             <div class="d"><model-text
-                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-type="Clinician" model-id="{{Appt.accountId}}"
                               model-field="professionalTitle"></model-text></div>
                             <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
                             <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
@@ -2810,10 +2805,10 @@
           <template slot="content">
             <collection-viewer
               collection-type="Clinician"
-              collection-fields="accountId"
+              collection-fields="id"
               collection-view="accountView"
-              collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-              collection-view-primary-fields="accountId"
+              collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+              collection-view-primary-fields="id"
               collection-page-size="1"
             >
               <template slot="item">
@@ -2832,7 +2827,7 @@
                   <p class="muted">Nothing is associated with this account. Create the profile to begin.</p>
                   <collection-adder-form
                     collection-type="Clinician"
-                    model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},priceCurrency=AUD"
+                    model-values="id={{socket.authToken ? socket.authToken.accountId : ''}},priceCurrency=AUD"
                     computable-model-values
                     success-message="Profile created."
                     trim-spaces
@@ -2865,10 +2860,10 @@
 
         <collection-viewer
           collection-type="Clinician"
-          collection-fields="accountId"
+          collection-fields="id"
           collection-view="accountView"
-          collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-          collection-view-primary-fields="accountId"
+          collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+          collection-view-primary-fields="id"
           collection-page-size="1"
         >
           <template slot="item">
@@ -3078,10 +3073,10 @@
 
         <collection-viewer
           collection-type="Clinician"
-          collection-fields="accountId"
+          collection-fields="id"
           collection-view="accountView"
-          collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-          collection-view-primary-fields="accountId"
+          collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+          collection-view-primary-fields="id"
           collection-page-size="1"
         >
           <template slot="item">
@@ -3091,7 +3086,7 @@
               <collection-adder-form
                 class="notice"
                 collection-type="Document"
-                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},clinicianId={{Clinician.id}}"
+                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
                 computable-model-values
                 success-message="Submitted for review — it is now in your list above, marked pending. You can add as many documents as you need."
                 trim-spaces
@@ -3183,10 +3178,10 @@
 
         <collection-viewer
           collection-type="Clinician"
-          collection-fields="accountId,timezone"
+          collection-fields="id,timezone"
           collection-view="accountView"
-          collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-          collection-view-primary-fields="accountId"
+          collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+          collection-view-primary-fields="id"
           collection-page-size="1"
         >
           <template slot="item">
@@ -3208,7 +3203,7 @@
                 class="weekly-hours notice"
                 data-timezone="{{Clinician.timezone}}"
                 collection-type="Availability"
-                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},clinicianId={{Clinician.id}},kind=weekly,active:boolean=true"
+                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},kind=weekly,active:boolean=true"
                 computable-model-values
                 success-message="Added — it is now in your schedule above. You can add as many blocks as you need."
                 show-field-errors
@@ -3265,7 +3260,7 @@
               <collection-adder-form
                 class="notice"
                 collection-type="Availability"
-                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},clinicianId={{Clinician.id}},kind=dayOff,startMinuteOfDay:number=0,endMinuteOfDay:number=1440,active:boolean=true"
+                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},kind=dayOff,startMinuteOfDay:number=0,endMinuteOfDay:number=1440,active:boolean=true"
                 computable-model-values
                 success-message="Day blocked — it is now in your schedule above."
                 show-field-errors
@@ -3297,10 +3292,10 @@
 
         <collection-viewer
           collection-type="Clinician"
-          collection-fields="accountId"
+          collection-fields="id"
           collection-view="accountView"
-          collection-view-params="accountId={{socket.authToken ? socket.authToken.accountId : ''}}"
-          collection-view-primary-fields="accountId"
+          collection-view-params="id={{socket.authToken ? socket.authToken.accountId : ''}}"
+          collection-view-primary-fields="id"
           collection-page-size="1"
         >
           <template slot="item">
@@ -3408,10 +3403,10 @@
                   <collection-viewer
                     collection-type="ClinicianAdminSettings"
                     type-alias="Settings"
-                    collection-fields="clinicianId"
+                    collection-fields="groupId"
                     collection-view="clinicianView"
-                    collection-view-params="clinicianId={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
-                    collection-view-primary-fields="clinicianId,groupId"
+                    collection-view-params="id={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
+                    collection-view-primary-fields="id,groupId"
                     collection-page-size="1"
                   >
                     <template slot="item">
@@ -3427,7 +3422,7 @@
                     <template slot="no-item">
                       <collection-adder-form
                         collection-type="ClinicianAdminSettings"
-                        model-values="id={{Clinician.id}},clinicianId={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
+                        model-values="id={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
                         trim-spaces
                         show-field-errors
                       >
@@ -3462,7 +3457,7 @@
           <collection-viewer
             collection-type="Document"
             type-alias="Doc"
-            collection-fields="type,institution,documentName,yearAwarded,clinicianId,registrationNumber"
+            collection-fields="type,institution,documentName,yearAwarded,accountId,registrationNumber"
             collection-view="reviewQueueView"
             collection-view-params="reviewStatus=pending"
             collection-view-primary-fields="reviewStatus"
@@ -3475,8 +3470,8 @@
                   <div class="d">{{Doc.institution}} · {{Doc.yearAwarded}} · {{Doc.type}}</div>
                   <div class="d small">Registration no. {{Doc.registrationNumber}}</div>
                   <div class="d small">
-                    Practitioner: <a href="#/p/{{Doc.clinicianId}}"><model-text
-                      model-type="Clinician" model-id="{{Doc.clinicianId}}"
+                    Practitioner: <a href="#/p/{{Doc.accountId}}"><model-text
+                      model-type="Clinician" model-id="{{Doc.accountId}}"
                       model-field="displayName" default-value="View practitioner"></model-text></a> ·
                     <a href="https://sid8016.saasufy.com/files/Document/{{Doc.id}}/document"
                        target="_blank" rel="noopener">Supporting document</a>

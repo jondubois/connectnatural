@@ -82,6 +82,12 @@ accepted, but the value the app **sends** must be a concrete URL.
 Saasufy cannot give one field a narrower owner than its record, so anything a practitioner must not
 decide about themselves is kept out of reach at the record level:
 
+- **`Clinician`**: its `id` is its owner's account id, enforced by `accessModelAuthField: 'id'`. An
+  account can therefore have only one profile, and a profile cannot be created for, or handed to,
+  another account. Everything a practitioner owns (`Document`, `Availability`, `TimeSlot`,
+  `Appointment`) is found by `accountId`, the field Saasufy checks, so there is no second field
+  naming the profile for somebody to forge. Only `Review` has a `clinicianId`, because its
+  `accountId` is the patient's. `clinicianId` in a URL or a `createBooking` request is the same id.
 - **`Document`** can be updated only by the admin group. The practitioner may create and delete, so
   replacing a file means submitting it again, and every document starts as `pending`.
 - **`ClinicianAdminSettings`** holds the listing decision (`listingStatus`, `listingNote`) and is
@@ -187,9 +193,9 @@ drift there is a patient at 9am and a practitioner at 10am. The booking calendar
 offset at each concrete instant (see below), and so must anything which later re-checks a booking
 server-side.
 
-Each pipeline sets `useGroupAsId` (the group value, `clinicianId`, becomes the target record id,
+Each pipeline sets `useGroupAsId` (the group value, `accountId`, becomes the target record id,
 which is what lands the result on the matching `Clinician`), `updateOnly` (a dangling
-`clinicianId` cannot create a bogus `Clinician`) and `disablePurge` (clearing your hours must not
+`accountId` cannot create a bogus `Clinician`) and `disablePurge` (clearing your hours must not
 delete your profile).
 
 **This needs a Saasufy build carrying the four aggregator fixes** (see the `saasufy` repo):
@@ -230,12 +236,8 @@ The page therefore binds two collections:
 
 | | |
 | --- | --- |
-| `Availability` via `clinicianView` | The weekly pattern, blackouts and one-off openings. A handful of rows, fetched once |
+| `Availability` via `accountView` | The weekly pattern, blackouts and one-off openings. A handful of rows, fetched once |
 | `TimeSlot` via `clinicianRangeView`, `status contains held\|booked` | The times already taken, for the displayed week only. Anything overlapping one is dropped from the computed set |
-
-Any user can still create an `Availability` block naming somebody else's profile, so the calendar and
-`createBooking` both ignore blocks whose `accountId` is not the practitioner's. `Clinician.utcHours`,
-which search uses, does not.
 
 Expansion is DST-correct: each block is walked over the clinician's own calendar dates and each
 local time is converted with the offset *at that instant*, re-read once because the first lookup
@@ -343,7 +345,7 @@ country changes its daylight saving rules**, or bookings there will be refused o
 ### The double-booking race, without a single writer
 
 Two patients can want one instant. The usual answer is to funnel the write through a single
-process and have it create the `TimeSlot` keyed on `(clinicianId, startAt)`, so the key collides
+process and have it create the `TimeSlot` keyed on `(accountId, startAt)`, so the key collides
 and the loser is told the time was taken. Nothing here is a single writer — not the browsers, and
 not cloud functions either, which run several at a time. There is also no unique index to declare
 on that pair. But there *is* a unique constraint already, on every table: the primary key.

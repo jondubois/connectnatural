@@ -39,7 +39,7 @@ for m in ('Document','Availability','TimeSlot','ClinicianAdminSettings','Clinici
 
 print('\nseeding demo clinician...')
 clin = call('POST', 'Clinician', dict(
-    accountId=ACCOUNT,
+    id=ACCOUNT,   # a Clinician's id is its owner's account id
     displayName='Dr Sarah Chen',
     professionalTitle='Naturopath, BHSc (Naturopathy)',
     bio=('Sarah is a degree-qualified naturopath with over twelve years of clinical experience, '
@@ -55,7 +55,7 @@ clin = call('POST', 'Clinician', dict(
     listingStatus='listed', emailVerified=True, payoutStatus='none'))
 if str(clin).startswith('ERR'): raise SystemExit(f'clinician seed failed: {clin}')
 print('  clinician id:', clin)
-r = call('POST', 'ClinicianAdminSettings', dict(id=clin, clinicianId=clin,
+r = call('POST', 'ClinicianAdminSettings', dict(id=clin,
          groupId=ADMIN_GROUP_ID, listingStatus='listed'))
 if str(r).startswith('ERR'): print('  admin settings:', r)
 
@@ -65,20 +65,17 @@ for t, inst, qual, yr, st, note in [
     ('registration','Australian Natural Therapists Association','ANTA Member #47182',2012,'approved',''),
     ('certification','Monash University','FODMAP-Trained Practitioner',2019,'pending',''),
 ]:
-    r = call('POST','Document', dict(accountId=ACCOUNT, clinicianId=clin, type=t, institution=inst,
+    r = call('POST','Document', dict(accountId=ACCOUNT, type=t, institution=inst,
              documentName=qual, yearAwarded=yr, reviewStatus=st, reviewNote=note))
     print(f'  {qual[:44]:46s} {st}' if not str(r).startswith('ERR') else f'  {r}')
 
 print('\nseeding availability...')
 TZ = 'Australia/Sydney'
 for day, start, end in [(d, 9*60, 17*60) for d in (1,2,3,4)] + [(5, 9*60, 13*60)]:
-    call('POST','Availability', dict(accountId=ACCOUNT, clinicianId=clin, kind='weekly',
+    call('POST','Availability', dict(accountId=ACCOUNT, kind='weekly',
          startMinuteOfWeek=day*1440+start, endMinuteOfWeek=day*1440+end,
          utcHourKeys=weekly_keys(day, start, end, TZ), active=True))
 print('  5 weekly rules (Mon-Thu 9-5, Fri 9-1)')
 
-print('\nverify accountId association on a seeded record:')
-rec = call('GET', f'Clinician/{clin}')
-print('  Clinician.accountId =', rec.get('accountId'), '(expected', ACCOUNT + ')')
 print('\nDEV_ACCOUNT_ID for index.html:', ACCOUNT)
-print('CLINICIAN_ID          :', clin)
+print('CLINICIAN_ID          :', clin, '(the same id)')

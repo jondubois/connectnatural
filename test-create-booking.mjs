@@ -19,7 +19,7 @@ const createBooking = new AsyncFunction('params', 'request', 'response', 'crud',
 
 const MINUTE = 60000, DAY = 1440 * MINUTE;
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const PATIENT = id(1), CLINICIAN = id(2), ATTACKER = id(3), PROFILE = id(10);
+const PATIENT = id(1), CLINICIAN = id(2), ATTACKER = id(3);   // a Clinician's id is its owner's account id
 
 function slotIdFor(clinicianId, startAt) {
   const hash = createHash('sha1')
@@ -33,15 +33,15 @@ function slotIdFor(clinicianId, startAt) {
 // A weekly block in UTC around a time three days from now. Minutes of the week from Sunday.
 const START = Math.ceil(Date.now() / DAY) * DAY + 3 * DAY + 600 * MINUTE;
 const DAY_START = new Date(START).getUTCDay() * 1440;
-const HOURS = { id: id(40), accountId: CLINICIAN, clinicianId: PROFILE, kind: 'weekly', active: true,
+const HOURS = { id: id(40), accountId: CLINICIAN, kind: 'weekly', active: true,
   startMinuteOfWeek: DAY_START + 600, endMinuteOfWeek: DAY_START + 780 };   // 10:00 to 13:00
-const SLOT = slotIdFor(PROFILE, START);
+const SLOT = slotIdFor(CLINICIAN, START);
 
 // One listed practitioner at $135.00 for 45 minutes.
 function world({ clinician, hours = [HOURS], slots = [], appointments = [] } = {}) {
   const byId = rows => Object.fromEntries(rows.map(row => [row.id, row]));
   return {
-    Clinician: { [PROFILE]: { id: PROFILE, accountId: CLINICIAN, listingStatus: 'listed',
+    Clinician: { [CLINICIAN]: { id: CLINICIAN, listingStatus: 'listed',
       timezone: 'UTC', priceAmount: 13500, consultationMinutes: 45, ...clinician } },
     Availability: byId(hours), TimeSlot: byId(slots), Appointment: byId(appointments)
   };
@@ -51,8 +51,8 @@ function world({ clinician, hours = [HOURS], slots = [], appointments = [] } = {
 const query = rows => ({
   getAll: (key, { index }) => query(rows.filter(row => row[index] === key)),
   filter: match => query(rows.filter(row => Object.keys(match).every(k => row[k] === match[k]))),
-  between: ([clinicianId, from], [, to]) => query(rows.filter(row =>
-    row.clinicianId === clinicianId && row.startAt >= from && row.startAt < to)),
+  between: ([accountId, from], [, to]) => query(rows.filter(row =>
+    row.accountId === accountId && row.startAt >= from && row.startAt < to)),
   limit: n => query(rows.slice(0, n)),
   run: async () => rows
 });
@@ -75,7 +75,7 @@ async function book(db, caller, params = {}, crudExtra = {}) {
   };
   let result, error;
   try {
-    result = await createBooking({ clinicianId: PROFILE, startAt: START, patientName: 'Pat', ...params },
+    result = await createBooking({ clinicianId: CLINICIAN, startAt: START, patientName: 'Pat', ...params },
       { headers: { authorization: caller ? `Bearer ${caller}` : '' } }, response, crud,
       { async verifyToken(t) { if (!t) throw new Error('jwt must be provided'); return { accountId: t }; } },
       { table: type => query(Object.values(db[type])) });
@@ -142,7 +142,7 @@ await refuses('hours added by somebody else are ignored', 409,
   world({ hours: [{ ...HOURS, accountId: ATTACKER }] }), ATTACKER);
 await refuses('a day off is refused', 409, world({ hours: [HOURS,
   { ...HOURS, id: id(41), kind: 'dayOff', date: START - 600 * MINUTE }] }), PATIENT);
-r = await book(world({ hours: [{ accountId: CLINICIAN, clinicianId: PROFILE, id: id(42), kind: 'extra',
+r = await book(world({ hours: [{ accountId: CLINICIAN, id: id(42), kind: 'extra',
   date: START - 600 * MINUTE, startMinuteOfDay: 600, endMinuteOfDay: 645 }] }), PATIENT);
 check('a one-off opening can be booked', r.status === 200, r);
 await refuses('a time in the past is refused', 409, world(), PATIENT, { startAt: START - 14 * DAY });
@@ -152,8 +152,8 @@ await refuses('a time half an hour away is refused', 409, world({ hours: [{ ...H
   date: soon, startMinuteOfDay: 0, endMinuteOfDay: 45 }] }), PATIENT, { startAt: soon });
 
 // 3. Overlaps, which the derived id alone does not catch.
-const other = (startAt, minutes, extra) => ({ id: slotIdFor(PROFILE, startAt), accountId: CLINICIAN,
-  clinicianId: PROFILE, startAt, endAt: startAt + minutes * MINUTE, status: 'booked',
+const other = (startAt, minutes, extra) => ({ id: slotIdFor(CLINICIAN, startAt), accountId: CLINICIAN,
+  startAt, endAt: startAt + minutes * MINUTE, status: 'booked',
   appointmentId: id(30), ...extra });
 await refuses('a booking which runs into this one is refused', 409,
   world({ slots: [other(START - 15 * MINUTE, 30)] }), PATIENT);
@@ -163,7 +163,7 @@ await refuses('a booking which starts during this one is refused', 409,
   world({ slots: [other(START + 30 * MINUTE, 30)] }), PATIENT);
 r = await book(world({ slots: [other(START - 45 * MINUTE, 45), other(START + 45 * MINUTE, 45)] }), PATIENT);
 check('bookings either side are no obstacle', r.status === 200, r);
-r = await book(world({ slots: [other(START - 15 * MINUTE, 30, { clinicianId: id(11) })] }), PATIENT);
+r = await book(world({ slots: [other(START - 15 * MINUTE, 30, { accountId: id(11) })] }), PATIENT);
 check("another practitioner's booking is no obstacle", r.status === 200, r);
 
 // 4. Races and half-finished bookings.
@@ -202,7 +202,7 @@ await refuses('nobody signed in is refused', 401, world(), '');
 await refuses('an unlisted practitioner is refused', 409, world({ clinician: { listingStatus: 'draft' } }), PATIENT);
 await refuses('a practitioner with no timezone is refused', 409, world({ clinician: { timezone: null } }), PATIENT);
 await refuses('a practitioner who does not exist is refused', 409, world(), PATIENT, { clinicianId: id(99) });
-await refuses('a practitioner id which is not one is refused', 409, world(), PATIENT, { clinicianId: [PROFILE] });
+await refuses('a practitioner id which is not one is refused', 409, world(), PATIENT, { clinicianId: [CLINICIAN] });
 for (const startAt of [String(START), START + 0.5, null, { a: 1 }, -1e300]) {
   await refuses(`a start time of ${JSON.stringify(startAt)} is refused`, 400, world(), PATIENT, { startAt });
 }

@@ -46,7 +46,7 @@ for row in rows:
         skipped += 1
         continue
     day, start, end = row.get('dayOfWeek'), row.get('startMinute'), row.get('endMinute')
-    name = clinicians.get(row['clinicianId'], {}).get('displayName', row['clinicianId'][:8])
+    name = clinicians.get(row['accountId'], {}).get('displayName', row['accountId'][:8])
     if day is None or start is None or end is None:
         print(f'  {name}: row {row["id"][:8]} has neither shape, left alone')
         failed += 1
@@ -55,7 +55,7 @@ for row in rows:
     # without splitting the block, which is the whole point of it.
     if end <= start:
         end += 1440
-    zone = clinicians.get(row['clinicianId'], {}).get('timezone')
+    zone = clinicians.get(row['accountId'], {}).get('timezone')
     patch = {'startMinuteOfWeek': day * 1440 + start,
              'endMinuteOfWeek': day * 1440 + end}
     if zone:

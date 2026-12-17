@@ -145,7 +145,15 @@ def agg_rules(agg_id, kind, key_fields, specs):
             if rest: call('PUT', f'{kind}/{have[key]}', rest)
         else:
             call('POST', kind, {'aggregationId': agg_id, **spec})
+    # A rule left over from an earlier grouping would go on splitting the groups.
+    for key in set(have) - {tuple(s.get(k) for k in key_fields) for s in specs}:
+        call('DELETE', f'{kind}/{have[key]}')
     print(f'    {kind}: {len(specs)}')
+
+def drop_children(kind, model_id, names):
+    have = existing_children(kind, model_id)
+    for n in names:
+        if n in have: call('DELETE', f'{kind}/{have[n]}')
 
 def drop_fields(model_id, names):
     have = existing_children('ModelField', model_id)
@@ -236,15 +244,21 @@ print('== Clinician ==')
 # groupMemberships contains the record's groupId. Practitioners keep editing their
 # own profile; admin-group members can edit any profile and can see the fields that
 # are field-level `restrict` (contactEmail, payout details), because field-level
-# restrict reuses the same check. For the same reason a field here cannot be writable
+# restrict reuses the same check.
+#
+# A Clinician's id IS its owner's account id, which is what accessModelAuthField='id'
+# enforces: nobody can create one under another id, have two, or hand one over. Everything
+# a practitioner owns is therefore found by its accountId, the field Saasufy checks, and
+# needs no second field naming the profile for somebody to forge.
+# For the same reason a field here cannot be writable
 # by admins only: what reviewers decide lives in ClinicianAdminSettings instead.
 m = model('Clinician', 2, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='block',
           accessReadTokenAuthField='groupMemberships', accessReadModelAuthField='groupId',
           accessUpdateTokenAuthField='groupMemberships', accessUpdateModelAuthField='groupId',
-          **OWNER)
+          accessTokenAuthField='accountId', accessModelAuthField='id')
 fields(m, 'Clinician', [
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'id', 'type': S},
     {'name': 'displayName', 'type': S, 'max': 120},
     {'name': 'professionalTitle', 'type': S, 'max': 120},
     {'name': 'bio', 'type': S, 'max': 5000},
@@ -280,10 +294,9 @@ fields(m, 'Clinician', [
      'accessCreate': 'block', 'accessUpdate': 'block'},
 ])
 drop_fields(m, ['availableDays', 'morningDays', 'afternoonDays', 'eveningDays',
-                'earliestStartMinute', 'latestEndMinute'])
+                'earliestStartMinute', 'latestEndMinute', 'accountId'])
 indexes(m, [
     {'name': 'listingStatus', 'fields': 'listingStatus'},
-    {'name': 'accountId', 'fields': 'accountId'},
 ])
 # Search is keyed on listingStatus itself. Flipping that one field puts a
 # practitioner into or out of the view immediately, with nothing derived to keep
@@ -298,9 +311,11 @@ views(m, [
      'transformOrderByField': '$paramFields.sortBy', 'maxOffset': 500,
      'affectingFields': 'displayName,region,country,topics,priceAmount,listingStatus,'
                         'utcHours'},
-    {'name': 'accountView', 'paramFields': 'accountId', 'primaryFields': 'accountId',
-     'transformIndex': 'accountId', 'transformIndexOperation': 'equals',
-     'transformIndexOperationInputA': '$paramFields.accountId'},
+    # At most one record. A view rather than a read by id, so that a page showing that
+    # there is no profile yet notices when it is created.
+    {'name': 'accountView', 'paramFields': 'id', 'primaryFields': 'id',
+     'transformIndex': 'id', 'transformIndexOperation': 'equals',
+     'transformIndexOperationInputA': '$paramFields.id'},
     # The admin review panel. searchView cannot serve this: its ordering is a param
     # but its direction is not, and flipping it would reverse patient search too.
     {'name': 'reviewQueueView', 'paramFields': 'listingStatus', 'primaryFields': 'listingStatus',
@@ -361,7 +376,6 @@ m = model('ClinicianAdminSettings', 12, accessCreate='restrict', accessRead='res
           accessTokenAuthField='groupMemberships', accessModelAuthField='groupId')
 fields(m, 'ClinicianAdminSettings', [
     {'name': 'id', 'type': S},
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},   # same as id
     {'name': 'groupId', 'type': S, 'required': True, 'enum': ADMIN_GROUP_ID},
     {'name': 'listingStatus', 'type': S, 'required': True,
      'enum': 'draft,pending_review,listed,suspended'},
@@ -370,13 +384,15 @@ fields(m, 'ClinicianAdminSettings', [
 views(m, [
     # groupId is a param because a view over a `restrict` model is only readable if one
     # of its params matches the model auth field.
-    {'name': 'clinicianView', 'paramFields': 'clinicianId,groupId',
-     'primaryFields': 'clinicianId,groupId',
-     'transformIndex': 'clinicianId', 'transformIndexOperation': 'equals',
-     'transformIndexOperationInputA': '$paramFields.clinicianId',
+    {'name': 'clinicianView', 'paramFields': 'id,groupId',
+     'primaryFields': 'id,groupId',
+     'transformIndex': 'id', 'transformIndexOperation': 'equals',
+     'transformIndexOperationInputA': '$paramFields.id',
      'transformFilterType': 'basic', 'transformFilterField': 'groupId',
      'transformFilterOperation': '=', 'transformFilterOperationInput': '$paramFields.groupId'},
 ])
+drop_children('ModelIndex', m, ['clinicianId'])
+drop_fields(m, ['clinicianId'])
 
 print('== Document ==')
 # Only the admin group may update a document: the general auth pair is the group, and
@@ -394,8 +410,7 @@ m = model('Document', 3, accessCreate='restrict', accessRead='allow',
           accessDeleteTokenAuthField='accountId', accessDeleteModelAuthField='accountId',
           accessTokenAuthField='groupMemberships', accessModelAuthField='groupId')
 fields(m, 'Document', [
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},   # also the Clinician's id
     {'name': 'type', 'type': S, 'enum': 'degree,diploma,certification,registration,licence,insurance'},
     {'name': 'institution', 'type': S, 'max': 200},
     {'name': 'documentName', 'type': S, 'max': 200},
@@ -411,12 +426,12 @@ fields(m, 'Document', [
     {'name': 'groupId', 'type': S, 'defaultValue': ADMIN_GROUP_ID,
      'accessCreate': 'block', 'accessUpdate': 'block'},
 ])
-indexes(m, [{'name': 'clinicianId', 'fields': 'clinicianId'},
-            {'name': 'accountId', 'fields': 'accountId'}])
+indexes(m, [{'name': 'accountId', 'fields': 'accountId'}])
 views(m, [
-    {'name': 'clinicianView', 'paramFields': 'clinicianId', 'primaryFields': 'clinicianId',
-     'transformIndex': 'clinicianId', 'transformIndexOperation': 'equals',
-     'transformIndexOperationInputA': '$paramFields.clinicianId',
+    # The public profile. accountView below is the owner's own list.
+    {'name': 'clinicianView', 'paramFields': 'accountId', 'primaryFields': 'accountId',
+     'transformIndex': 'accountId', 'transformIndexOperation': 'equals',
+     'transformIndexOperationInputA': '$paramFields.accountId',
      'transformOrderByField': 'yearAwarded', 'transformOrderByDesc': True},
     {'name': 'accountView', 'paramFields': 'accountId', 'primaryFields': 'accountId',
      'transformIndex': 'accountId', 'transformIndexOperation': 'equals',
@@ -428,6 +443,8 @@ views(m, [
      'transformIndexOperationInputA': '$paramFields.reviewStatus',
      'transformOrderByField': 'createdAt'},
 ])
+drop_children('ModelIndex', m, ['clinicianId'])
+drop_fields(m, ['clinicianId'])
 field_access(m, {
     # Documents are world-readable by design: the app only surfaces a link once a
     # document is approved, but the URL is derivable from the record id, which
@@ -449,8 +466,7 @@ print('== Availability ==')
 m = model('Availability', 4, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='restrict', **OWNER)
 fields(m, 'Availability', [
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},   # also the Clinician's id
     {'name': 'kind', 'type': S, 'enum': 'weekly,dayOff,extra', 'required': True},
     # weekly: minutes from local Sunday 00:00, end exclusive. One axis rather than
     # (dayOfWeek, minuteOfDay) so a block may run past local midnight into the next day.
@@ -471,19 +487,17 @@ fields(m, 'Availability', [
     {'name': 'active', 'type': B, 'defaultValue': 'true'},
 ])
 drop_fields(m, ['dayOfWeek', 'startMinute', 'endMinute'])
-indexes(m, [{'name': 'clinicianId', 'fields': 'clinicianId'},
-            {'name': 'accountId', 'fields': 'accountId'}])
+indexes(m, [{'name': 'accountId', 'fields': 'accountId'}])
 views(m, [
-    {'name': 'clinicianView', 'paramFields': 'clinicianId', 'primaryFields': 'clinicianId',
-     'transformIndex': 'clinicianId', 'transformIndexOperation': 'equals',
-     'transformIndexOperationInputA': '$paramFields.clinicianId',
-     'transformOrderByField': 'startMinuteOfWeek'},
     {'name': 'accountView', 'paramFields': 'accountId', 'primaryFields': 'accountId',
      'transformIndex': 'accountId', 'transformIndexOperation': 'equals',
      'transformIndexOperationInputA': '$paramFields.accountId',
      'transformOrderByField': 'startMinuteOfWeek',
      'affectingFields': 'kind,startMinuteOfWeek,endMinuteOfWeek,startMinuteOfDay,endMinuteOfDay'},
 ])
+drop_children('ModelView', m, ['clinicianView'])
+drop_children('ModelIndex', m, ['clinicianId'])
+drop_fields(m, ['clinicianId'])
 
 print('== TimeSlot ==')
 # A time which has been taken. Only the createBooking cloud function creates one, so that
@@ -491,15 +505,14 @@ print('== TimeSlot ==')
 # it and may delete it, which is how declining makes the time bookable again. The patient is
 # deliberately not on it, because anyone can read a slot.
 #
-# There is no unique index on (clinicianId, startAt) and there does not need to be:
+# There is no unique index on (accountId, startAt) and there does not need to be:
 # the id is derived from that pair as a UUIDv5, so the primary key is the constraint.
-# clinicianIdStartAt below is for range scans, not for uniqueness.
+# accountIdStartAt below is for range scans, not for uniqueness.
 m = model('TimeSlot', 5, accessCreate='block', accessRead='allow',
           accessUpdate='block', accessDelete='restrict',
           accessEnableMultipleOwners=False, **OWNER)
 fields(m, 'TimeSlot', [
     {'name': 'accountId', 'type': S, 'required': True, 'max': 36},   # the clinician's
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'startAt', 'type': N, 'required': True},
     {'name': 'endAt', 'type': N, 'required': True},
     {'name': 'status', 'type': S, 'enum': 'open,held,booked,expired,cancelled',
@@ -510,21 +523,23 @@ fields(m, 'TimeSlot', [
     {'name': 'consultationMinutes', 'type': N, 'integer': True},
 ])
 indexes(m, [
-    {'name': 'clinicianIdStartAt', 'fields': 'clinicianId,startAt'},
+    {'name': 'accountIdStartAt', 'fields': 'accountId,startAt'},
     {'name': 'appointmentId', 'fields': 'appointmentId'},
 ])
 views(m, [
-    {'name': 'clinicianRangeView', 'paramFields': 'clinicianId,fromAt,toAt,query',
-     'primaryFields': 'clinicianId',
-     'transformIndex': 'clinicianIdStartAt', 'transformIndexOperation': 'between',
-     'transformIndexOperationInputA': '$paramFields.clinicianId,$paramFields.fromAt',
-     'transformIndexOperationInputB': '$paramFields.clinicianId,$paramFields.toAt',
+    {'name': 'clinicianRangeView', 'paramFields': 'accountId,fromAt,toAt,query',
+     'primaryFields': 'accountId',
+     'transformIndex': 'accountIdStartAt', 'transformIndexOperation': 'between',
+     'transformIndexOperationInputA': '$paramFields.accountId,$paramFields.fromAt',
+     'transformIndexOperationInputB': '$paramFields.accountId,$paramFields.toAt',
      'transformFilterType': 'advanced', 'transformFilterQuery': '$paramFields.query',
      'transformOrderByField': 'startAt', 'affectingFields': 'status'},
     {'name': 'appointmentView', 'paramFields': 'appointmentId', 'primaryFields': 'appointmentId',
      'transformIndex': 'appointmentId', 'transformIndexOperation': 'equals',
      'transformIndexOperationInputA': '$paramFields.appointmentId'},
 ])
+drop_children('ModelIndex', m, ['clinicianIdStartAt'])
+drop_fields(m, ['clinicianId'])
 
 print('== Appointment ==')
 # Nobody creates one directly: the createBooking cloud function does, so that the patient,
@@ -546,7 +561,6 @@ fields(m, 'Appointment', [
     # the clinician's dashboard both name the patient.
     {'name': 'patientName', 'type': S, 'max': 120},
     {'name': 'patientTimezone', 'type': S, 'max': 60},
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'timeSlotId', 'type': S, 'required': True, 'max': 36},
     {'name': 'startAt', 'type': N, 'required': True},
     {'name': 'endAt', 'type': N, 'required': True},
@@ -617,6 +631,7 @@ views(m, [
      'transformFilterType': 'advanced', 'transformFilterQuery': '$paramFields.query',
      'transformOrderByField': 'startAt'},
 ])
+drop_fields(m, ['clinicianId'])
 # What a user may write, by exception: the clinician's answer. Everything else is for cloud
 # functions and the admin API, which these rules do not apply to. A field added to the model
 # and not listed here is writable by no user, which is the safe way to forget one.
@@ -656,8 +671,8 @@ print('== Review ==')
 m = model('Review', 8, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='restrict', **OWNER)
 fields(m, 'Review', [
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
-    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},     # the patient's
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},   # who it is about
     {'name': 'appointmentId', 'type': S, 'required': True, 'max': 36},
     {'name': 'rating', 'type': N, 'integer': True, 'min': 1, 'max': 5, 'required': True},
     {'name': 'comment', 'type': S, 'max': 2000},
@@ -729,7 +744,7 @@ a = aggregation('availabilityHours', MODELS['Clinician'], MODELS['Availability']
                 sourceFilterQuery='kind = weekly ~AND~ active = true',
                 useGroupAsId=True, updateOnly=True, disablePurge=True)
 agg_rules(a, 'AggregationGroupRule', ['sourceField'],
-          [{'sourceField': 'clinicianId', 'operation': 'exact', 'targetField': 'id'}])
+          [{'sourceField': 'accountId', 'operation': 'exact', 'targetField': 'id'}])
 # 'join' does not dedupe, but the target is only ever tested with 'contains', so keys
 # repeated across overlapping blocks cost bytes and nothing else.
 agg_rules(a, 'AggregationAggregateRule', ['sourceField', 'operation'], [

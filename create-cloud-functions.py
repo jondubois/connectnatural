@@ -105,7 +105,7 @@ if (!token.accountId || !parties.includes(token.accountId)) {
 }
 
 let [clinician, patientAccount, clinicianAccount] = await Promise.all([
-  crud.read({ type: 'Clinician', id: appointment.clinicianId }),
+  crud.read({ type: 'Clinician', id: appointment.accountId }),
   crud.read({ type: 'Account', id: appointment.patientAccountId }),
   crud.read({ type: 'Account', id: appointment.clinicianAccountId })
 ]);
@@ -140,6 +140,9 @@ return { queued: true, appointmentId };
 # user from creating one. The patient is whoever the JWT says; they choose a practitioner, a
 # start time and their own details. The price, the length and the clinician come from the
 # Clinician record, and the time has to be one which their Availability really offers.
+#
+# A Clinician's id is its owner's account id, so it is also the accountId of their hours,
+# slots and appointments.
 #
 # The slot's id is derived from the practitioner and the start time, so when two patients
 # race for one time the database lets exactly one slot through. The slot names its
@@ -303,7 +306,7 @@ function answerWith(appointment) {
 // Other bookings which overlap this one: they can if the practitioner changed their hours.
 async function clashes() {
   let nearby = await r.table('TimeSlot')
-    .between([clinician.id, startAt - MAX_LENGTH], [clinician.id, endAt], { index: 'clinicianIdStartAt' })
+    .between([clinician.id, startAt - MAX_LENGTH], [clinician.id, endAt], { index: 'accountIdStartAt' })
     .run();
   return nearby.some(other => other.id !== slotId && other.endAt > startAt &&
     (other.status === 'booked' || other.status === 'held'));
@@ -317,10 +320,8 @@ if (startAt < Date.now() + MIN_NOTICE) return refuse(409, 'that time is too soon
 if (startAt > Date.now() + HORIZON) return refuse(409, 'that time is too far ahead to book');
 if (startAt >= TIMEZONES_UNTIL) throw new Error('The timezone table is out of date');
 
-// Only the practitioner's own blocks: any user can still create one naming their profile.
 let blocks = await r.table('Availability')
-  .getAll(clinician.id, { index: 'clinicianId' })
-  .filter({ accountId: clinician.accountId })
+  .getAll(clinician.id, { index: 'accountId' })
   .limit(200)
   .run();
 if (!offers(blocks, rule, minutes, startAt)) return refuse(409, 'that time is not available');
@@ -330,8 +331,7 @@ let amount = Number(clinician.priceAmount) || 0;
 if (!slot) {
   let value = {
     id: slotId,
-    accountId: clinician.accountId,
-    clinicianId: clinician.id,
+    accountId: clinician.id,
     startAt,
     endAt,
     status: 'booked',
@@ -364,10 +364,9 @@ try {
     type: 'Appointment',
     value: {
       id: slot.appointmentId,
-      accountId: clinician.accountId,
+      accountId: clinician.id,
       patientAccountId,
-      clinicianAccountId: clinician.accountId,
-      clinicianId: clinician.id,
+      clinicianAccountId: clinician.id,
       timeSlotId: slotId,
       startAt,
       endAt,

@@ -42,7 +42,7 @@ def listing():
 def migrate(cid):
     if call('GET', f'ClinicianAdminSettings/{cid}'): return f'  = {cid} already has settings'
     clin = call('GET', f'Clinician/{cid}')
-    body = {'id': cid, 'clinicianId': cid, 'groupId': ADMIN_GROUP_ID,
+    body = {'id': cid, 'groupId': ADMIN_GROUP_ID,
             'listingStatus': clin.get('listingStatus') or 'draft'}
     if clin.get('listingNote'): body['listingNote'] = clin['listingNote']
     if APPLY: call('POST', 'ClinicianAdminSettings', body)

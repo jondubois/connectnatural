@@ -130,7 +130,7 @@ for (name, title, city, region, topics, price, minutes, langs, bio) in PRACTITIO
         r = call('PUT', f"Clinician/{existing[name]['id']}", record)
         updated += 1
     else:
-        record['accountId'] = str(uuid.uuid4())
+        record['id'] = str(uuid.uuid4())   # stands in for an account id
         r = call('POST', 'Clinician', record)
         created += 1
     if str(r).startswith('ERR'):
@@ -143,7 +143,7 @@ clinicians = {c['displayName']: c for c in call('GET', 'Clinician', None, 'pageS
 for name in (p[0] for p in PRACTITIONERS):
     if name not in clinicians: continue
     cid = clinicians[name]['id']
-    body = {'clinicianId': cid, 'groupId': ADMIN_GROUP_ID, 'listingStatus': 'listed'}
+    body = {'groupId': ADMIN_GROUP_ID, 'listingStatus': 'listed'}
     r = call('GET', f'ClinicianAdminSettings/{cid}')
     r = (call('POST', 'ClinicianAdminSettings', {'id': cid, **body}) if str(r).startswith('ERR 404')
          else call('PUT', f'ClinicianAdminSettings/{cid}', body))
@@ -157,14 +157,14 @@ for name, blocks in HOURS.items():
         print(f'  {name}: no clinician record, skipped')
         continue
     for old_row in call('GET', 'Availability', None,
-                        f"view=clinicianView&viewParams[clinicianId]={clin['id']}"
+                        f"view=accountView&viewParams[accountId]={clin['id']}"
                         '&pageSize=100').get('data', []):
         call('DELETE', f"Availability/{old_row['id'] if isinstance(old_row, dict) else old_row}")
     tz = clin.get('timezone') or TZ[clin['region']]
     for days, start, end in blocks:
         for day in days:
             r = call('POST', 'Availability', {
-                'accountId': clin['accountId'], 'clinicianId': clin['id'],
+                'accountId': clin['id'],
                 'kind': 'weekly',
                 'startMinuteOfWeek': day * 1440 + start,
                 'endMinuteOfWeek': day * 1440 + end,
