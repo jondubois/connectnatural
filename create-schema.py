@@ -520,12 +520,19 @@ views(m, [
 ])
 
 print('== Appointment ==')
-m = model('Appointment', 6, accessCreate='restrict', accessRead='restrict',
+# Nobody creates one directly: the createBooking cloud function does, so that the patient,
+# the clinician and the price are the server's word and not the browser's.
+#
+# The clinician owns it (accountId), so the patient cannot change a booking once made; they
+# read it through the read-specific pair on patientAccountId. The general pair has to be a
+# party because it is the only one a view honours, and it applies to every action.
+m = model('Appointment', 6, accessCreate='block', accessRead='restrict',
           accessUpdate='restrict', accessDelete='block',
-          accessEnableMultipleOwners=True, **OWNER)
+          accessEnableMultipleOwners=False, accessEnableMultipleReaders=False, **OWNER,
+          accessReadTokenAuthField='accountId', accessReadModelAuthField='patientAccountId',
+          accessUpdateTokenAuthField='accountId', accessUpdateModelAuthField='accountId')
 fields(m, 'Appointment', [
-    # Two comma-joined owner UUIDs: 36 + 1 + 36.
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 73},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},   # the clinician's
     {'name': 'patientAccountId', 'type': S, 'required': True, 'max': 36},
     {'name': 'clinicianAccountId', 'type': S, 'required': True, 'max': 36},
     # Denormalised from Patient, which the clinician cannot read: the invitation and
@@ -540,7 +547,8 @@ fields(m, 'Appointment', [
      'enum': ('pending_payment,pending_clinician,confirmed,declined,expired,'
               'cancelled_patient,cancelled_clinician,completed,no_show_patient,'
               'no_show_clinician,disputed'),
-     'defaultValue': 'pending_payment'},
+     # Clients cannot set it on create, so this is where every booking starts.
+     'defaultValue': 'pending_clinician'},
     {'name': 'intakeReason', 'type': S, 'max': 500},
     {'name': 'intakeNotes', 'type': S, 'max': 4000},
     {'name': 'amount', 'type': N, 'integer': True, 'min': 0},
@@ -572,16 +580,13 @@ fields(m, 'Appointment', [
 indexes(m, [
     {'name': 'patientAccountIdStartAt', 'fields': 'patientAccountId,startAt'},
     {'name': 'clinicianAccountIdStartAt', 'fields': 'clinicianAccountId,startAt'},
+    {'name': 'accountIdStartAt', 'fields': 'accountId,startAt'},
     {'name': 'statusStartAt', 'fields': 'status,startAt'},
 ])
-# Both party views take their account id in a param named `accountId` — the model's
-# accessModelAuthField — and not in one named after the column it is matched against.
-# A view over a `restrict` model is only readable if one of its params matches that
-# auth field; keyed on `patientAccountId` the view is not owner-protected, and every
-# read fails with "You do not have permission to perform the read operation on the
-# view". The param is still consumed by the index, so it filters as before: the value
-# the caller passes has to be their own, and it is matched against whichever party
-# column the view is about.
+# Both party views take the caller's id in a param named `accountId`, because a view over a
+# `restrict` model is only readable if one of its params is the model's general
+# accessModelAuthField, whose value is checked against the caller's own token. The index
+# decides which column it is matched against.
 views(m, [
     {'name': 'patientView', 'paramFields': 'accountId,fromAt,toAt,query',
      'primaryFields': 'accountId',
@@ -592,7 +597,7 @@ views(m, [
      'transformOrderByField': 'startAt', 'affectingFields': 'status,paymentStatus'},
     {'name': 'clinicianView', 'paramFields': 'accountId,fromAt,toAt,query',
      'primaryFields': 'accountId',
-     'transformIndex': 'clinicianAccountIdStartAt', 'transformIndexOperation': 'between',
+     'transformIndex': 'accountIdStartAt', 'transformIndexOperation': 'between',
      'transformIndexOperationInputA': '$paramFields.accountId,$paramFields.fromAt',
      'transformIndexOperationInputB': '$paramFields.accountId,$paramFields.toAt',
      'transformFilterType': 'advanced', 'transformFilterQuery': '$paramFields.query',
@@ -605,15 +610,17 @@ views(m, [
      'transformFilterType': 'advanced', 'transformFilterQuery': '$paramFields.query',
      'transformOrderByField': 'startAt'},
 ])
-field_access(m, {
-    'pinChargeToken':        {'accessRead': 'block'},
-    'pinRefundToken':        {'accessRead': 'block'},
-    'pinTransferToken':      {'accessRead': 'block'},
-    'inviteToken':           {'accessRead': 'block'},
-    'meetingTokenPatient':   {'accessRead': 'block'},
-    'meetingTokenClinician': {'accessRead': 'block'},
-    'zoomStartUrl':          {'accessRead': 'block'},
-})
+# What a user may write, by exception: the clinician's answer. Everything else is for cloud
+# functions and the admin API, which these rules do not apply to. A field added to the model
+# and not listed here is writable by no user, which is the safe way to forget one.
+APPOINTMENT_ANSWER = {'status', 'inviteRespondedAt', 'declineReason'}
+APPOINTMENT_SECRET = {
+    'pinChargeToken', 'pinRefundToken', 'pinTransferToken', 'inviteToken',
+    'meetingTokenPatient', 'meetingTokenClinician', 'zoomStartUrl'}
+field_access(m, {f: {'accessCreate': 'block',
+                     **({} if f in APPOINTMENT_ANSWER else {'accessUpdate': 'block'}),
+                     **({'accessRead': 'block'} if f in APPOINTMENT_SECRET else {})}
+                 for f in sorted(existing_children('ModelField', m))})
 
 print('== Attendance ==')
 m = model('Attendance', 7, accessCreate='block', accessRead='restrict',

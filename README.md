@@ -92,9 +92,14 @@ decide about themselves is kept out of reach at the record level:
 - `emailVerified`, `ratingAverage`, `ratingCount` and `payoutStatus` on `Clinician` are blocked for
   users too.
 
-**Still open:** either party to an `Appointment` can write its payment fields (`paymentStatus`,
-`amount`, `payoutStatus`, `clinicianPayout`). Close this before taking real payments.
-`test-access-control.py` covers all of the above, and fails on those four until then.
+- **`Appointment`** cannot be created by any user, only by the `createBooking` cloud function. It
+  takes the patient from the JWT and the practitioner, price and length from the `Clinician` record,
+  so none of them can be forged. The clinician owns the record and is the only one who can update
+  it, and then only `status`, `inviteRespondedAt` and `declineReason`; the patient can read it.
+
+A clinician can still change `status` again after answering, so decide a payout from `Attendance`,
+never from `status`. `test-access-control.py` covers the rules and `test-create-booking.mjs` the
+function.
 
 ## Searching by availability
 
@@ -263,7 +268,7 @@ and saying what you need all happen without one:
 | **1 · Request this time** | The selection is written to `localStorage` and, if the patient is already signed in, the page goes straight to step 3 |
 | **2 · Log in or register** | Two `oauth-link`s revealed under the form, the same pair as clinician onboarding, the register one carrying `&prompt=create` |
 | **3 · `#/booking/payment/:clinicianId`** | What it costs and who for, and a link out to `PIN_PAYMENTS_URL` |
-| **4 · `#/booking/confirmed/:clinicianId`** | Writes the `TimeSlot` and the `Appointment`, and calls the `appointmentInvite` cloud function |
+| **4 · `#/booking/confirmed/:clinicianId`** | Claims the `TimeSlot`, then calls the `createBooking` and `appointmentInvite` cloud functions |
 
 **The selection has to survive leaving the origin, and also leaving the tab.** Keycloak redirects
 to the bare page URL, so the round trip is a fresh page load and no component state outlives it.
@@ -308,8 +313,9 @@ it survives the fact that Pin keeps webhook records for only 30 days.
 
 The two rows themselves are real. The `TimeSlot` is what takes the time out of every other
 patient's calendar, and `status: 'pending_clinician'` is what puts the appointment on the
-practitioner's dashboard. Both are written by the patient's browser, which raises the obvious
-question.
+practitioner's dashboard. The slot is claimed by the patient's browser, which raises the obvious
+question; the appointment is then written by `createBooking`, which checks the slot rather than
+trusting it and takes everything that matters from the server's own records.
 
 ### The double-booking race, without a single writer
 
@@ -379,8 +385,8 @@ time and offers **Try again**, and every write in the sequence is built to be ru
 | | |
 | --- | --- |
 | The slot | Derived id. A second attempt collides, reads the row, finds it is ours, and continues |
-| The appointment | Its id is written onto the slot *before* it exists, so a retry reuses it rather than minting a second one |
-| A lost answer | A failed create is followed by a read of that id: if it actually landed, the booking is simply finished |
+| The appointment | Its id is written onto the slot *before* it exists, so a retry of `createBooking` finds it rather than minting a second one |
+| A lost answer | Calling `createBooking` again returns the booking which already landed |
 
 The `Appointment` id being a forward reference on the slot row looks odd and is the point: it is
 what makes the retry land on the booking already in progress.
@@ -419,18 +425,18 @@ reads its functions only at startup**, so a code change with no deploy silently 
 
 ## Reading a two-party record
 
-`Appointment` belongs to two people, so `accountId` holds both ids and
-`accessEnableMultipleOwners` lets either read the row. That covers reading the *record*. Reading a
-**view** of those records is a separate check, and a sharper one:
+`Appointment` involves two people but has one owner: `accountId` is the clinician's, and the patient
+reads it through the model's read-specific auth pair on `patientAccountId`. That covers reading the
+*record*. Reading a **view** of those records is a separate check, and a sharper one:
 
 > A view over a `restrict` model is only readable if one of its params is named after the model's
-> `accessModelAuthField`.
+> general `accessModelAuthField`. An `accessReadModelAuthField` does not count.
 
 That field is `accountId`. Saasufy compares the value passed in *that* param against the caller's
 own token, and refusing anything else is what makes the view owner-scoped. A view keyed on
 `patientAccountId` — the obvious name, matching the column it filters — is not owner-protected at
 all, and every read of it fails with *"You do not have permission to perform the read operation on
-the view"*, including the owner's own.
+the view"*, including the patient's own.
 
 So both party views take the id in a param called `accountId`, and the **index** decides which
 column it is matched against:
@@ -438,7 +444,12 @@ column it is matched against:
 | View | Param | Index it is bound to |
 | --- | --- | --- |
 | `patientView` | `accountId` | `patientAccountIdStartAt` |
-| `clinicianView` | `accountId` | `clinicianAccountIdStartAt` |
+| `clinicianView` | `accountId` | `accountIdStartAt` |
+
+The general pair also applies to every action, whatever the specific pairs say, which is why it has
+to be the clinician and cannot be both parties: the patient would be able to update the booking too.
+Nor can it be a placeholder field, because the service fills in the general auth field with the
+creator's account id when a record arrives without one.
 
 Nothing is given away by the rename: the param is still consumed by the index, so it filters as
 before, and a caller can only ever ask for their own id. Verified against the live service with a
@@ -468,8 +479,8 @@ bookings made against them.
 ## Accepting and declining
 
 A practitioner answers a request from their own dashboard. No server-side code is involved in the
-decision, because there is nothing privileged about it: the clinician is already an owner of both
-rows, so both writes are theirs to make.
+decision, because there is nothing privileged about it: the clinician is the only party who may
+update the appointment and is an owner of the slot, so both writes are theirs to make.
 
 - **Accept** writes `status: 'confirmed'` and stamps `inviteRespondedAt`.
 - **Decline** offers a reason, writes `status: 'declined'` with it, and then deletes the
@@ -507,6 +518,7 @@ should be deciding a refund.
 | `seed-practitioners.py` | Seeds ten sample practitioners and their weekly availability, spread across regions, specialisations and times of day |
 | `dev-access.py` | Temporarily relaxes write access for local development; `restore` puts the real rules back |
 | `test-access-control.py` | Acts as a temporary clinician, patient and reviewer against the deployed service and asserts that only the reviewer can approve or list, and that nobody can pay themselves. Exits 1 on failure; deletes everything it creates |
+| `test-create-booking.mjs` | Runs the `createBooking` code from `create-cloud-functions.py` against in-memory records, honest and hostile. Needs Node but no network; exits 1 on failure |
 | `deploy.py` | Rewrites the dev URLs in `index.html` to the deployed URL and uploads it to Saasufy's file hosting. Minifies only if needed to stay under the API's 1,000,000-byte request-body limit, which base64 hits well before the field's own `max`; `--dry-run` reports without uploading. Files under `assets/` (except `assets/work-files/`) are uploaded first as `Asset` records, and each `assets/<path>` reference in the uploaded page is rewritten to the hosted `/files/Asset/:id/file` URL; the source keeps its relative paths |
 | `config.json` | Deployment target — the source file, the dev URL to replace and the `files/` URL the app is served from |
 | `.saasufy-api-key` | Saasufy admin credential (gitignored) |

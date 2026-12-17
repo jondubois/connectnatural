@@ -620,9 +620,6 @@
   // Cloud functions are served by the service itself, so this is the same URL in
   // both environments and deploy.py has nothing to rewrite here.
   window.SAASUFY_FUNCTIONS_URL = 'https://saasufy.com/sid8016/functions';
-
-  // Our share of each booking. The patient is shown one number, inclusive of it.
-  window.PLATFORM_FEE_RATE = 0.15;
 </script>
 
 <!-- Booking calendar — a week of the clinician's open times, read back in the
@@ -1219,32 +1216,41 @@
         });
     }
 
+    // Only the server may create an Appointment. It works out the patient from the JWT,
+    // and the practitioner, price and length from the Clinician record, so there is
+    // nothing to send but the slot and the patient's own details. Asking twice is safe:
+    // a booking which landed but whose answer was lost is simply returned.
+    function requestBooking(s, slotId, held) {
+      return fetch(window.SAASUFY_FUNCTIONS_URL + '/createBooking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + s.signedAuthToken
+        },
+        body: JSON.stringify({
+          timeSlotId: slotId, patientName: held.patientName || '',
+          patientTimezone: held.patientTimezone || '', intakeReason: held.intakeReason || ''
+        })
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (body) {
+          if (response.ok && body.appointmentId) return body.appointmentId;
+          var message = body.error || 'the booking service answered ' + response.status;
+          // 4xx is a decision about this booking; anything else is worth another try.
+          if ([400, 403, 404, 409].indexOf(response.status) >= 0) {
+            throw patientError(message + '. Nothing has been charged.');
+          }
+          throw retryableError(new Error(message));
+        });
+      }, function (error) { throw retryableError(error); });
+    }
+
     function createAppointment(held, clinician) {
       whenAuthenticated(function (s) {
         var accountId = s.authToken.accountId;
         var amount = Number(clinician.priceAmount) || 0;
-        var fee = Math.round(amount * window.PLATFORM_FEE_RATE);
-        // Comma-separated owners: the patient reads their own booking, the clinician
-        // reads the invitation. Both models enable multiple owners for this.
+        // Comma-separated owners of the slot, which either party may release. The
+        // patient comes first: createBooking takes that to be who claimed it.
         var owners = accountId + ',' + clinician.accountId;
-
-        function appointmentValue(appointmentId, slotId) {
-          return {
-            id: appointmentId, accountId: owners,
-            patientAccountId: accountId, clinicianAccountId: clinician.accountId,
-            clinicianId: clinician.id, timeSlotId: slotId,
-            startAt: held.startAt, endAt: held.endAt,
-            // Not 'paid': the Pin webhook is the only authority on that and it is
-            // not wired up, so paymentStatus stays 'none' and the
-            // clinician's invitation is what moves next.
-            status: 'pending_clinician',
-            patientName: held.patientName,
-            patientTimezone: held.patientTimezone,
-            intakeReason: held.intakeReason || '',
-            amount: amount, platformFee: fee, clinicianPayout: amount - fee,
-            currency: 'AUD'
-          };
-        }
 
         slotIdFor(clinician.id, held.startAt).then(function (slotId) {
           // The slot names its appointment from the moment it is claimed, before that
@@ -1259,24 +1265,20 @@
             consultationMinutes: Number(clinician.consultationMinutes) || 0
           }).then(function (claim) {
             var id = claim.appointmentId || appointmentId;
-            return s.invoke('crud', {
-              action: 'create', type: 'Appointment', value: appointmentValue(id, slotId),
-              publisherId: PUBLISHER
+            // An older row with no appointmentId has to name one before it can be booked.
+            var named = claim.appointmentId ? Promise.resolve() : s.invoke('crud', {
+              action: 'update', type: 'TimeSlot', id: slotId,
+              field: 'appointmentId', value: id, publisherId: PUBLISHER
+            }).catch(function (error) { throw retryableError(error); });
+            return named.then(function () {
+              return requestBooking(s, slotId, held);
             }).catch(function (error) {
-              // It may have landed and only the answer been lost, which a second
-              // attempt would otherwise read as a fresh failure.
-              return s.invoke('crud', { action: 'read', type: 'Appointment', id: id })
-                .then(function (existing) {
-                  if (existing) return null;
-                  throw retryableError(error);
-                }, function () { throw retryableError(error); });
-            }).then(function () {
-              if (claim.created) return id;
-              // An older row with no appointmentId — point it at the one just written.
-              return s.invoke('crud', {
-                action: 'update', type: 'TimeSlot', id: slotId,
-                field: 'appointmentId', value: id, publisherId: PUBLISHER
-              }).catch(function () {}).then(function () { return id; });
+              // Refused outright, so do not leave the time looking taken.
+              if (error.patientFacing && claim.created) {
+                s.invoke('crud', { action: 'delete', type: 'TimeSlot', id: slotId,
+                  publisherId: PUBLISHER }).catch(function () {});
+              }
+              throw error;
             });
           });
         }).then(function (appointmentId) {
@@ -2359,7 +2361,22 @@
                          refund is not here. -->
                     <div class="card">
                       <div class="sechead"><h2>Your appointments</h2></div>
-                      <div class="sub">Times are in your own timezone, {{C.timezone}}.</div>
+                      <!-- appointmentWhen falls back to the browser's zone when the
+                           profile has none, so say that rather than leave a blank. -->
+                      <if-group show-content="{{!!C.timezone}}">
+                        <template slot="content">
+                          <div class="sub">Times are in your own timezone, {{C.timezone}}.</div>
+                        </template>
+                        <div slot="viewport"></div>
+                      </if-group>
+                      <if-group show-content="{{!C.timezone}}">
+                        <template slot="content">
+                          <div class="sub">You haven't set a timezone yet, so times are shown in
+                            this browser's timezone, {{viewerTimeZone()}}.
+                            <a href="#/clinician/profile">Set your timezone</a></div>
+                        </template>
+                        <div slot="viewport"></div>
+                      </if-group>
                       <collection-viewer
                         collection-type="Appointment"
                         type-alias="Appt"

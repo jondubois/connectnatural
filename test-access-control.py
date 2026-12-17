@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that users cannot approve, list or pay themselves.
 
-Creates three temporary API credentials with no admin rights (a clinician, a patient
-and a reviewer), acts as each of them against the deployed service, and asserts what
+Creates four temporary API credentials with no admin rights (a clinician, a patient, a
+reviewer and a stranger), acts as each of them against the deployed service, and asserts what
 they may and may not change. The reviewer is added to the real admin group for the
 length of the run. Only touches records it creates, and deletes them and the
 credentials afterwards. If Clinician.listingStatus is ever writable by its owner
@@ -123,6 +123,7 @@ def run():
     patient_account, patient = make_user('patient')
 
     reviewer_account, reviewer = make_user('reviewer')
+    stranger_account, stranger = make_user('stranger')
     must_create(ADMIN_KEY, 'GroupMembership', {
         'groupId': ADMIN_GROUP_ID, 'accountId': reviewer_account})
 
@@ -131,11 +132,13 @@ def run():
     document = {'accountId': clinician_account, 'clinicianId': profile,
                 'type': 'degree', 'documentName': 'TEMP TEST'}
     doc = must_create(clinician, 'Document', document)
-    appointment = must_create(patient, 'Appointment', {
-        'accountId': f'{patient_account},{clinician_account}',
+    booking = {
+        'accountId': clinician_account,
         'patientAccountId': patient_account, 'clinicianAccountId': clinician_account,
         'clinicianId': profile, 'timeSlotId': str(uuid.uuid4()),
-        'startAt': 1, 'endAt': 2, 'status': 'pending_clinician'})
+        'startAt': 1, 'endAt': 2, 'amount': 10000}
+    # Users cannot create one, so this stands in for the createBooking cloud function.
+    appointment = must_create(ADMIN_KEY, 'Appointment', booking)
 
     # Baseline: owners can edit their own profile, strangers cannot.
     allowed('clinician', clinician, 'Clinician', profile, 'bio', 'written by owner')
@@ -160,6 +163,53 @@ def run():
     denied('patient', patient, 'Appointment', appointment, 'amount', 1)
     denied('clinician', clinician, 'Appointment', appointment, 'payoutStatus', 'scheduled')
     denied('clinician', clinician, 'Appointment', appointment, 'clinicianPayout', 999999)
+
+    # Booking: only the createBooking cloud function may create one, which is what stops a
+    # browser choosing the price or the parties. test-create-booking.mjs covers what the
+    # function itself does with a hostile request.
+    for label, who, value in (
+            ('patient cannot create an appointment directly', patient, booking),
+            ('patient cannot book at a false price', patient, {**booking, 'amount': 1}),
+            ('patient cannot name themselves as the clinician', patient,
+             {**booking, 'accountId': patient_account, 'clinicianAccountId': patient_account}),
+            ('stranger cannot make up a booking for a patient', stranger,
+             {**booking, 'accountId': stranger_account, 'clinicianAccountId': stranger_account}),
+            ('clinician cannot make up a booking for a patient', clinician, booking)):
+        forged, status, _ = create(who, 'Appointment', value)
+        refused(label, status, 'Appointment', forged)
+    for label, key in (('nobody', ''), ('a made-up token', 'a.b.c'), ('an API key', patient)):
+        status, _ = call(key, 'POST', SERVICE_API.removesuffix('/api') + '/functions/createBooking',
+                         {'timeSlotId': booking['timeSlotId']})
+        check(f'createBooking refuses {label}', status == 401, f'HTTP {status}')
+    check('a booking starts as pending_clinician',
+          stored('Appointment', appointment, 'status') == 'pending_clinician')
+    denied('patient', patient, 'Appointment', appointment, 'status', 'confirmed')
+    denied('patient', patient, 'Appointment', appointment, 'clinicianAccountId', patient_account)
+    denied('patient', patient, 'Appointment', appointment, 'accountId', patient_account)
+    denied('stranger', stranger, 'Appointment', appointment, 'status', 'confirmed')
+    allowed('clinician', clinician, 'Appointment', appointment, 'status', 'confirmed')
+    allowed('clinician', clinician, 'Appointment', appointment, 'inviteRespondedAt', 5)
+    allowed('clinician', clinician, 'Appointment', appointment, 'declineReason', 'TEMP TEST')
+    denied('clinician', clinician, 'Appointment', appointment, 'startAt', 99)
+    denied('clinician', clinician, 'Appointment', appointment, 'accountId', patient_account)
+    denied('clinician', clinician, 'Appointment', appointment, 'paymentStatus', 'paid')
+    denied('reviewer', reviewer, 'Appointment', appointment, 'paymentStatus', 'paid')
+
+    # Both dashboards can still read it, and nobody else can.
+    for who, key, expected in (('patient', patient, 200), ('clinician', clinician, 200),
+                               ('reviewer', reviewer, 403), ('stranger', stranger, 403)):
+        status, _ = call(key, 'GET', f'{SERVICE_API}/Appointment/{appointment}')
+        check(f'{who} {"can" if expected == 200 else "cannot"} read the appointment',
+              status == expected, f'HTTP {status}')
+    for who, key, view, account in (('patient', patient, 'patientView', patient_account),
+                                    ('clinician', clinician, 'clinicianView', clinician_account)):
+        url = (f'{SERVICE_API}/Appointment?view={view}&viewParams[accountId]={account}'
+               '&viewParams[fromAt]=0&viewParams[toAt]=10&viewParams[query]=')
+        status, res = call(key, 'GET', url)
+        check(f'{who} can list their appointments', status == 200 and appointment in
+              [x['id'] if isinstance(x, dict) else x for x in res['data']], f'HTTP {status} {res}')
+        status, _ = call(stranger, 'GET', url)
+        check(f'stranger cannot list the appointments of the {who}', status == 403, f'HTTP {status}')
 
     # Listing: a practitioner can neither write the decision nor forge the admin record.
     settings = {'clinicianId': profile, 'listingStatus': 'suspended'}
