@@ -145,6 +145,24 @@ def run():
     denied('stranger', patient, 'Clinician', profile, 'bio', 'written by stranger')
     denied('stranger', patient, 'Document', doc, 'reviewStatus', 'approved')
 
+    # Uploads are served from the app's own origin, so none may be able to run script.
+    def upload(mime):
+        return f'data:{mime};base64,PGI+VEVNUCBURVNUPC9iPg=='
+    for mime in ('application/pdf', 'image/png', 'image/jpeg', 'image/webp'):
+        _, status, res = create(clinician, 'Document', {**document, 'document': upload(mime)})
+        check(f'a {mime} document is accepted', status == 201, f'HTTP {status} {res}')
+    for mime in ('text/html', 'TEXT/HTML', 'text/html;charset=utf-8', 'image/svg+xml',
+                 'application/xhtml+xml', 'text/xml', 'image/png,text/html', ''):
+        forged, status, _ = create(clinician, 'Document', {**document, 'document': upload(mime)})
+        refused(f'a {mime or "typeless"} document is refused', status, 'Document', forged)
+    for mime, ok in (('image/png', True), ('image/jpeg', True), ('image/webp', True),
+                     ('text/html', False), ('image/svg+xml', False), ('application/pdf', False)):
+        status, _ = call(clinician, 'PUT', f'{SERVICE_API}/Clinician/{profile}', {'photo': upload(mime)})
+        check(f'a {mime} photo is {"accepted" if ok else "refused"}',
+              status == 200 if ok else status >= 400, f'HTTP {status}')
+    # A refused update must not have replaced the last good photo, image/webp.
+    check('a refused photo is not stored', stored('Clinician', profile, 'photo') == upload('image/webp'))
+
     # Review decisions belong to the admin group.
     denied('clinician', clinician, 'Document', doc, 'reviewStatus', 'approved')
     doc2, status, _ = create(clinician, 'Document', {**document, 'reviewStatus': 'approved'})

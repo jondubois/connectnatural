@@ -167,6 +167,11 @@ def rebuild(agg_id):
 
 S, N, B = 'string', 'number', 'boolean'
 ADMIN_GROUP_ID = '620af869-cb09-4a20-bcf4-ed10510b3367'   # the 'admin' Group record; see README
+# An upload is served from the app's own origin under the type it declares, so a file which
+# can run script (HTML, SVG, XML) could read a visitor's login token. List what is allowed
+# rather than what is not. Lying about the type is harmless: it is served with nosniff.
+IMAGE_UPLOAD = '^data:image/(png|jpeg|webp);base64,'
+DOCUMENT_UPLOAD = '^data:(application/pdf|image/png|image/jpeg|image/webp);base64,'
 OWNER = {'accessTokenAuthField': 'accountId', 'accessModelAuthField': 'accountId'}
 
 print('== Account (Saasufy auth table) ==')
@@ -245,7 +250,8 @@ fields(m, 'Clinician', [
     {'name': 'bio', 'type': S, 'max': 5000},
     # max on a string field is a maximum length, so this caps the stored base64
     # data URI at ~150 KB of image. Saasufy rejects anything larger on write.
-    {'name': 'photo', 'type': S, 'blob': True, 'max': 200000},
+    {'name': 'photo', 'type': S, 'blob': True, 'max': 200000,
+     'regex': IMAGE_UPLOAD},
     {'name': 'topics', 'type': S, 'multi': True, 'maxCardinality': 8, 'max': 500},
     {'name': 'country', 'type': S, 'max': 2, 'lowercase': True},
     {'name': 'region', 'type': S, 'max': 60, 'lowercase': True},
@@ -396,7 +402,8 @@ fields(m, 'Document', [
     {'name': 'yearAwarded', 'type': N, 'integer': True, 'min': 1900, 'max': 2100},
     {'name': 'registrationNumber', 'type': S, 'max': 100},
     # Base64 length, so roughly a 3.7 MB file.
-    {'name': 'document', 'type': S, 'blob': True, 'max': 5000000},
+    {'name': 'document', 'type': S, 'blob': True, 'max': 5000000,
+     'regex': DOCUMENT_UPLOAD},
     {'name': 'reviewStatus', 'type': S, 'enum': 'pending,approved,rejected',
      'defaultValue': 'pending'},
     {'name': 'reviewNote', 'type': S, 'max': 2000},

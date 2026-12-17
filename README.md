@@ -97,6 +97,10 @@ decide about themselves is kept out of reach at the record level:
   so none of them can be forged. The clinician owns the record and is the only one who can update
   it, and then only `status`, `inviteRespondedAt` and `declineReason`; the patient can read it.
 
+Uploads (`Document.document`, `Clinician.photo`) are limited by a `regex` on the field to PDF, PNG,
+JPEG and WebP. They are served from the same origin as the app, so a file able to run script could
+read a visitor's login token. The `accept` attribute on the form is only a convenience.
+
 A clinician can still change `status` again after answering, so decide a payout from `Attendance`,
 never from `status`. `test-access-control.py` covers the rules and `test-create-booking.mjs` the
 function.
