@@ -237,26 +237,26 @@ m = model('Clinician', 2, accessCreate='restrict', accessRead='allow',
           accessUpdateTokenAuthField='groupMemberships', accessUpdateModelAuthField='groupId',
           **OWNER)
 fields(m, 'Clinician', [
-    {'name': 'accountId', 'type': S, 'required': True},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
     {'name': 'displayName', 'type': S, 'max': 120},
     {'name': 'professionalTitle', 'type': S, 'max': 120},
     {'name': 'bio', 'type': S, 'max': 5000},
     # max on a string field is a maximum length, so this caps the stored base64
     # data URI at ~150 KB of image. Saasufy rejects anything larger on write.
     {'name': 'photo', 'type': S, 'blob': True, 'max': 200000},
-    {'name': 'topics', 'type': S, 'multi': True, 'maxCardinality': 8},
+    {'name': 'topics', 'type': S, 'multi': True, 'maxCardinality': 8, 'max': 500},
     {'name': 'country', 'type': S, 'max': 2, 'lowercase': True},
     {'name': 'region', 'type': S, 'max': 60, 'lowercase': True},
     {'name': 'city', 'type': S, 'max': 120},
     {'name': 'timezone', 'type': S, 'max': 60},
-    {'name': 'languages', 'type': S, 'multi': True, 'maxCardinality': 10},
+    {'name': 'languages', 'type': S, 'multi': True, 'maxCardinality': 10, 'max': 500},
     {'name': 'consultationMinutes', 'type': N, 'integer': True, 'min': 15, 'max': 180},
     {'name': 'priceAmount', 'type': N, 'integer': True, 'min': 0},
     {'name': 'priceCurrency', 'type': S, 'max': 3, 'uppercase': True, 'defaultValue': 'AUD'},
     {'name': 'listingStatus', 'type': S, 'enum': 'draft,pending_review,listed,suspended',
      'defaultValue': 'draft'},
     {'name': 'listingNote', 'type': S, 'max': 2000},
-    {'name': 'contactEmail', 'type': S, 'email': True},
+    {'name': 'contactEmail', 'type': S, 'email': True, 'max': 254},
     {'name': 'pinRecipientToken', 'type': S, 'max': 200},
     {'name': 'payoutAccountLast4', 'type': S, 'max': 4},
     {'name': 'payoutStatus', 'type': S, 'enum': 'none,pending,active,restricted',
@@ -350,14 +350,15 @@ m = model('Document', 3, accessCreate='restrict', accessRead='allow',
           accessDeleteTokenAuthField='accountId', accessDeleteModelAuthField='accountId',
           **OWNER)
 fields(m, 'Document', [
-    {'name': 'accountId', 'type': S, 'required': True},
-    {'name': 'clinicianId', 'type': S, 'required': True},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'type', 'type': S, 'enum': 'degree,diploma,certification,registration,licence,insurance'},
     {'name': 'institution', 'type': S, 'max': 200},
     {'name': 'documentName', 'type': S, 'max': 200},
     {'name': 'yearAwarded', 'type': N, 'integer': True, 'min': 1900, 'max': 2100},
     {'name': 'registrationNumber', 'type': S, 'max': 100},
-    {'name': 'document', 'type': S, 'blob': True},
+    # Base64 length, so roughly a 3.7 MB file.
+    {'name': 'document', 'type': S, 'blob': True, 'max': 5000000},
     {'name': 'reviewStatus', 'type': S, 'enum': 'pending,approved,rejected',
      'defaultValue': 'pending'},
     {'name': 'reviewNote', 'type': S, 'max': 2000},
@@ -401,8 +402,8 @@ print('== Availability ==')
 m = model('Availability', 4, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='restrict', **OWNER)
 fields(m, 'Availability', [
-    {'name': 'accountId', 'type': S, 'required': True},
-    {'name': 'clinicianId', 'type': S, 'required': True},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'kind', 'type': S, 'enum': 'weekly,dayOff,extra', 'required': True},
     # weekly: minutes from local Sunday 00:00, end exclusive. One axis rather than
     # (dayOfWeek, minuteOfDay) so a block may run past local midnight into the next day.
@@ -449,14 +450,15 @@ m = model('TimeSlot', 5, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='restrict',
           accessEnableMultipleOwners=True, **OWNER)
 fields(m, 'TimeSlot', [
-    {'name': 'accountId', 'type': S, 'required': True},
-    {'name': 'clinicianId', 'type': S, 'required': True},
+    # Two comma-joined owner UUIDs: 36 + 1 + 36.
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 73},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'startAt', 'type': N, 'required': True},
     {'name': 'endAt', 'type': N, 'required': True},
     {'name': 'status', 'type': S, 'enum': 'open,held,booked,expired,cancelled',
      'defaultValue': 'open'},
     {'name': 'holdExpiresAt', 'type': N, 'defaultValue': '0'},
-    {'name': 'appointmentId', 'type': S},
+    {'name': 'appointmentId', 'type': S, 'max': 36},
     {'name': 'priceAmount', 'type': N, 'integer': True, 'min': 0},
     {'name': 'consultationMinutes', 'type': N, 'integer': True},
 ])
@@ -482,15 +484,16 @@ m = model('Appointment', 6, accessCreate='restrict', accessRead='restrict',
           accessUpdate='restrict', accessDelete='block',
           accessEnableMultipleOwners=True, **OWNER)
 fields(m, 'Appointment', [
-    {'name': 'accountId', 'type': S, 'required': True},
-    {'name': 'patientAccountId', 'type': S, 'required': True},
-    {'name': 'clinicianAccountId', 'type': S, 'required': True},
+    # Two comma-joined owner UUIDs: 36 + 1 + 36.
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 73},
+    {'name': 'patientAccountId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'clinicianAccountId', 'type': S, 'required': True, 'max': 36},
     # Denormalised from Patient, which the clinician cannot read: the invitation and
     # the clinician's dashboard both name the patient.
     {'name': 'patientName', 'type': S, 'max': 120},
     {'name': 'patientTimezone', 'type': S, 'max': 60},
-    {'name': 'clinicianId', 'type': S, 'required': True},
-    {'name': 'timeSlotId', 'type': S, 'required': True},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'timeSlotId', 'type': S, 'required': True, 'max': 36},
     {'name': 'startAt', 'type': N, 'required': True},
     {'name': 'endAt', 'type': N, 'required': True},
     {'name': 'status', 'type': S,
@@ -599,9 +602,9 @@ print('== Review ==')
 m = model('Review', 8, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='restrict', **OWNER)
 fields(m, 'Review', [
-    {'name': 'accountId', 'type': S, 'required': True},
-    {'name': 'clinicianId', 'type': S, 'required': True},
-    {'name': 'appointmentId', 'type': S, 'required': True},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
+    {'name': 'appointmentId', 'type': S, 'required': True, 'max': 36},
     {'name': 'rating', 'type': N, 'integer': True, 'min': 1, 'max': 5, 'required': True},
     {'name': 'comment', 'type': S, 'max': 2000},
     {'name': 'published', 'type': B, 'defaultValue': 'true'},
@@ -648,7 +651,7 @@ print('== Patient ==')
 m = model('Patient', 11, accessCreate='restrict', accessRead='restrict',
           accessUpdate='restrict', accessDelete='block', **OWNER)
 fields(m, 'Patient', [
-    {'name': 'accountId', 'type': S, 'required': True},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
     {'name': 'fullName', 'type': S, 'max': 120},
     {'name': 'timezone', 'type': S, 'max': 60},
     {'name': 'phone', 'type': S, 'max': 40},
