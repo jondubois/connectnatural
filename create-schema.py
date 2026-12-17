@@ -486,19 +486,19 @@ views(m, [
 ])
 
 print('== TimeSlot ==')
-# accountId is comma-separated patient + clinician, as on Appointment: the patient's
-# browser writes this row from the payment success page, so the patient has to be an
-# owner to create it at all — and the clinician still needs update rights to cancel.
+# A time which has been taken. Only the createBooking cloud function creates one, so that
+# nobody can block a practitioner's calendar without a booking behind it. The clinician owns
+# it and may delete it, which is how declining makes the time bookable again. The patient is
+# deliberately not on it, because anyone can read a slot.
 #
 # There is no unique index on (clinicianId, startAt) and there does not need to be:
 # the id is derived from that pair as a UUIDv5, so the primary key is the constraint.
 # clinicianIdStartAt below is for range scans, not for uniqueness.
-m = model('TimeSlot', 5, accessCreate='restrict', accessRead='allow',
-          accessUpdate='restrict', accessDelete='restrict',
-          accessEnableMultipleOwners=True, **OWNER)
+m = model('TimeSlot', 5, accessCreate='block', accessRead='allow',
+          accessUpdate='block', accessDelete='restrict',
+          accessEnableMultipleOwners=False, **OWNER)
 fields(m, 'TimeSlot', [
-    # Two comma-joined owner UUIDs: 36 + 1 + 36.
-    {'name': 'accountId', 'type': S, 'required': True, 'max': 73},
+    {'name': 'accountId', 'type': S, 'required': True, 'max': 36},   # the clinician's
     {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
     {'name': 'startAt', 'type': N, 'required': True},
     {'name': 'endAt', 'type': N, 'required': True},

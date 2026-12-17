@@ -197,8 +197,29 @@ def run():
         refused(label, status, 'Appointment', forged)
     for label, key in (('nobody', ''), ('a made-up token', 'a.b.c'), ('an API key', patient)):
         status, _ = call(key, 'POST', SERVICE_API.removesuffix('/api') + '/functions/createBooking',
-                         {'timeSlotId': booking['timeSlotId']})
+                         {'clinicianId': profile, 'startAt': 1})
         check(f'createBooking refuses {label}', status == 401, f'HTTP {status}')
+
+    # A slot is what takes a time out of the calendar, so it too only comes from createBooking.
+    taken = {'accountId': clinician_account, 'clinicianId': profile, 'startAt': 1, 'endAt': 2,
+             'status': 'booked', 'appointmentId': appointment}
+    for label, who, owner in (('stranger', stranger, stranger_account),
+                              ('patient', patient, f'{patient_account},{clinician_account}'),
+                              ('clinician', clinician, clinician_account)):
+        forged, status, _ = create(who, 'TimeSlot', {**taken, 'accountId': owner})
+        refused(f'{label} cannot block a time in the calendar', status, 'TimeSlot', forged)
+    slot = must_create(ADMIN_KEY, 'TimeSlot', taken)
+    for label, key in (('patient', patient), ('clinician', clinician)):
+        denied(label, key, 'TimeSlot', slot, 'status', 'open')
+        denied(label, key, 'TimeSlot', slot, 'startAt', 99)
+    for label, key in (('patient', patient), ('stranger', stranger)):
+        status, _ = call(key, 'DELETE', f'{SERVICE_API}/TimeSlot/{slot}')
+        check(f'{label} cannot release a time', status == 403 and
+              stored('TimeSlot', slot, 'status') == 'booked', f'HTTP {status}')
+    call(clinician, 'DELETE', f'{SERVICE_API}/TimeSlot/{slot}')
+    status, _ = call(ADMIN_KEY, 'GET', f'{SERVICE_API}/TimeSlot/{slot}')
+    check('clinician can release their own time, as declining does', status == 404, f'GET {status}')
+
     check('a booking starts as pending_clinician',
           stored('Appointment', appointment, 'status') == 'pending_clinician')
     denied('patient', patient, 'Appointment', appointment, 'status', 'confirmed')

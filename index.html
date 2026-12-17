@@ -717,10 +717,11 @@
     }
 
     // Expand the weekly pattern, its blackouts and its one-off openings into concrete
-    // instants in [fromAt, toAt). Nothing is written — the browser is where the IANA
-    // database is, and a row is only worth storing once the time is taken.
+    // instants in [fromAt, toAt). Nothing is written: a row is only worth storing once the
+    // time is taken. `offers` in create-cloud-functions.py checks a booking against the same
+    // rules, so change both together; test-create-booking.mjs compares them.
     function instantsFrom(blocks, zone, minutes, fromAt, toAt) {
-      if (!minutes || !blocks.length) return [];
+      if (!minutes || !zone || !blocks.length) return [];
       var weekly = [], blackouts = [], extras = [];
       blocks.forEach(function (block) {
         if (block.active === false) return;
@@ -787,14 +788,23 @@
 
     function openTimes(home, taken) {
       var minutes = Number(home.dataset.minutes);
-      var busy = {};
-      (taken || []).forEach(function (slot) { busy[slot.startAt] = true; });
+      // Any user can create a block naming this practitioner; only their own count.
+      var blocks = (home.availabilityBlocks || []).filter(function (block) {
+        return block.accountId === home.dataset.accountId;
+      });
+      // Overlap rather than an equal start: the practitioner may have changed their hours
+      // or the length since the other booking was made.
+      var free = function (instant) {
+        return !(taken || []).some(function (slot) {
+          return slot.startAt < instant + minutes * 60000 && slot.endAt > instant;
+        });
+      };
       var from = Math.max(Date.now() + LEAD_MS, window.dayStartAt(picked.offset));
       // The last week overlaps the end of the horizon; stop at it, not at the column.
       var to = Math.min(window.dayStartAt(picked.offset + SPAN),
                         window.dayStartAt(HORIZON_DAYS));
-      return instantsFrom(home.availabilityBlocks || [], home.dataset.zone, minutes, from, to)
-        .filter(function (instant) { return !busy[instant]; })
+      return instantsFrom(blocks, home.dataset.zone, minutes, from, to)
+        .filter(free)
         .map(function (instant) {
           return { startAt: instant, endAt: instant + minutes * 60000 };
         });
@@ -941,8 +951,7 @@
         return;
       }
       // Appointment.intakeReason is capped at 500 characters by the schema. Rejecting
-      // it here rather than on the write keeps the only likely non-race failure out of
-      // the middle of a sequence which has already claimed the time.
+      // it here tells the patient while the form is still in front of them.
       if (field('intakeReason').length > 500) {
         message.className = 'request-msg err';
         message.textContent = 'That is a little long — 500 characters at most. ' +
@@ -1035,54 +1044,6 @@
       })();
     }
 
-    function uuid() {
-      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-        var r = Math.random() * 16 | 0;
-        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-      });
-    }
-
-    // A TimeSlot's id is *derived* from (clinicianId, startAt) rather than random, so
-    // the primary key is the booking's uniqueness constraint. Two patients racing for
-    // the same instant compute the same id, both try to create it, and the database lets
-    // exactly one through — which is the serialisation a single writer would otherwise
-    // have to provide, and the reason this flow is safe without one.
-    //
-    // Anything else which creates a slot — a cloud function, a migration — must derive
-    // the id the same way or the constraint is silently lost. The namespace and name are
-    // therefore a protocol, not an implementation detail: name is exactly
-    // `<clinicianId>:<startAt>`, startAt in epoch milliseconds with no padding.
-    var SLOT_NAMESPACE = '6f8c1e5a-3b47-4d2e-9a10-5c7e2d9f4b83';
-
-    function uuidv5(namespace, name) {
-      var flat = namespace.replace(/-/g, '');
-      var nameBytes = new TextEncoder().encode(name);
-      var bytes = new Uint8Array(16 + nameBytes.length);
-      for (var i = 0; i < 16; i++) bytes[i] = parseInt(flat.substr(i * 2, 2), 16);
-      bytes.set(nameBytes, 16);
-      return crypto.subtle.digest('SHA-1', bytes).then(function (hash) {
-        var h = new Uint8Array(hash).subarray(0, 16);
-        h[6] = (h[6] & 0x0f) | 0x50;   // version 5
-        h[8] = (h[8] & 0x3f) | 0x80;   // RFC 4122 variant
-        var hex = '';
-        for (var j = 0; j < 16; j++) hex += (h[j] + 0x100).toString(16).substr(1);
-        return [hex.substr(0, 8), hex.substr(8, 4), hex.substr(12, 4),
-                hex.substr(16, 4), hex.substr(20)].join('-');
-      });
-    }
-
-    function slotIdFor(clinicianId, startAt) {
-      // crypto.subtle needs a secure context. Dev is localhost and production is
-      // https, both of which qualify; anything else must fail loudly rather than fall
-      // back to a random id, which would quietly drop the constraint above.
-      if (!window.crypto || !crypto.subtle) {
-        return Promise.reject(patientError('this browser cannot complete the booking ' +
-          'securely. The page must be served over HTTPS.'));
-      }
-      return uuidv5(SLOT_NAMESPACE, clinicianId + ':' + startAt);
-    }
-
     // Something the patient can act on, as opposed to a failure we only report.
     function patientError(message) {
       var error = new Error(message);
@@ -1090,9 +1051,8 @@
       return error;
     }
 
-    // A write which failed for its own reasons rather than because the booking is
-    // impossible. The time is already claimed and both ids are settled, so the right
-    // answer is to run the same sequence again, not to unpick what landed.
+    // A request which failed for its own reasons rather than because the booking is
+    // impossible. createBooking can safely be asked again, so that is the right answer.
     function retryableError(error) {
       var next = new Error(error && error.message || 'the service did not answer');
       next.retryable = true;
@@ -1186,47 +1146,11 @@
       node.appendChild(button);
     }
 
-    // The create *is* the lock. The loser of a race gets a duplicate primary key
-    // back, and only then is the row read — to decide what to tell them, never to
-    // decide whether to write. A read-then-create would reopen the very window the
-    // derived id closes.
-    function claimSlot(s, accountId, slot) {
-      return s.invoke('crud', { action: 'create', type: 'TimeSlot', value: slot,
-        publisherId: PUBLISHER })
-        .then(function () {
-          return { created: true, appointmentId: slot.appointmentId };
-        })
-        .catch(function (error) {
-          return s.invoke('crud', { action: 'read', type: 'TimeSlot', id: slot.id })
-            .then(function (existing) {
-              if (!existing) throw error;   // a real failure, not a collision
-              // Status before ownership. A row released back to 'open' by a
-              // cancellation or decline survives, and nothing here may
-              // turn it into a booking again: another patient does not own it, and
-              // reviving our own would confirm the cancelled appointment it still
-              // names. Reviving a released slot needs a single writer this is not.
-              if (existing.status !== 'held' && existing.status !== 'booked') {
-                throw patientError('that time was released by an earlier booking and ' +
-                  'cannot be re-booked here yet. Nothing has been charged.');
-              }
-              var owners = String(existing.accountId || '').split(',');
-              if (owners.indexOf(accountId) >= 0) {
-                // Ours, and still live: this page has run before. Carry on with the
-                // appointment id the row already names — writing it is idempotent, so
-                // a booking which half-finished completes rather than duplicating.
-                return { created: false, appointmentId: existing.appointmentId || '' };
-              }
-              throw patientError('that time was taken while you were paying. ' +
-                'Nothing has been charged — choose another time.');
-            }, function () { throw error; });
-        });
-    }
-
-    // Only the server may create an Appointment. It works out the patient from the JWT,
-    // and the practitioner, price and length from the Clinician record, so there is
-    // nothing to send but the slot and the patient's own details. Asking twice is safe:
-    // a booking which landed but whose answer was lost is simply returned.
-    function requestBooking(s, slotId, held) {
+    // Only the server may take a time. It works out the patient from the JWT, and the
+    // practitioner, price and length from the Clinician record, and checks that the time is
+    // still open, so there is nothing to send but the choice and the patient's own details.
+    // Asking twice is safe: a booking which landed but whose answer was lost is returned.
+    function requestBooking(s, held) {
       return fetch(window.SAASUFY_FUNCTIONS_URL + '/createBooking', {
         method: 'POST',
         headers: {
@@ -1234,8 +1158,9 @@
           Authorization: 'Bearer ' + s.signedAuthToken
         },
         body: JSON.stringify({
-          timeSlotId: slotId, patientName: held.patientName || '',
-          patientTimezone: held.patientTimezone || '', intakeReason: held.intakeReason || ''
+          clinicianId: held.clinicianId, startAt: held.startAt,
+          patientName: held.patientName || '', patientTimezone: held.patientTimezone || '',
+          intakeReason: held.intakeReason || ''
         })
       }).then(function (response) {
         return response.json().catch(function () { return {}; }).then(function (body) {
@@ -1253,41 +1178,7 @@
     function createAppointment(held, clinician) {
       whenAuthenticated(function (s) {
         var accountId = s.authToken.accountId;
-        var amount = Number(clinician.priceAmount) || 0;
-        // Comma-separated owners of the slot, which either party may release. The
-        // patient comes first: createBooking takes that to be who claimed it.
-        var owners = accountId + ',' + clinician.accountId;
-
-        slotIdFor(clinician.id, held.startAt).then(function (slotId) {
-          // The slot names its appointment from the moment it is claimed, before that
-          // appointment exists. It is a forward reference on purpose: it is what makes
-          // a second attempt land on the same row instead of booking a second time.
-          var appointmentId = uuid();
-          return claimSlot(s, accountId, {
-            id: slotId, accountId: owners, clinicianId: clinician.id,
-            startAt: held.startAt, endAt: held.endAt, status: 'booked',
-            appointmentId: appointmentId,
-            priceAmount: amount,
-            consultationMinutes: Number(clinician.consultationMinutes) || 0
-          }).then(function (claim) {
-            var id = claim.appointmentId || appointmentId;
-            // An older row with no appointmentId has to name one before it can be booked.
-            var named = claim.appointmentId ? Promise.resolve() : s.invoke('crud', {
-              action: 'update', type: 'TimeSlot', id: slotId,
-              field: 'appointmentId', value: id, publisherId: PUBLISHER
-            }).catch(function (error) { throw retryableError(error); });
-            return named.then(function () {
-              return requestBooking(s, slotId, held);
-            }).catch(function (error) {
-              // Refused outright, so do not leave the time looking taken.
-              if (error.patientFacing && claim.created) {
-                s.invoke('crud', { action: 'delete', type: 'TimeSlot', id: slotId,
-                  publisherId: PUBLISHER }).catch(function () {});
-              }
-              throw error;
-            });
-          });
-        }).then(function (appointmentId) {
+        requestBooking(s, held).then(function (appointmentId) {
           window.bookingConfirmed({
             appointmentId: appointmentId, clinicianId: clinician.id,
             startAt: held.startAt, endAt: held.endAt, patientName: held.patientName
@@ -1304,13 +1195,19 @@
         }).catch(function (error) {
           creating = null;
           if (error.patientFacing) {
+            var heading = document.querySelector('.booking-heading');
+            if (heading) heading.textContent = 'Your appointment was not booked';
+            var tick = document.querySelector('.booking-done');
+            if (tick) tick.hidden = true;
+            var promise = document.querySelector('.booking-next');
+            if (promise) promise.hidden = true;
             return status('Sorry — ' + error.message, 'err');
           }
           if (error.retryable) {
-            // The time is held and nothing is lost; only the appointment record is
-            // missing, and running the same sequence again writes exactly it.
-            return status('Your time is held, but the appointment could not be ' +
-              'recorded: ' + error.message + '.', 'err', true);
+            // No answer is not a refusal: it may even have been booked. Asking again
+            // finishes it or returns it.
+            return status('We could not confirm your appointment: ' + error.message +
+              '.', 'err', true);
           }
           status('The appointment could not be recorded: ' + error.message +
             ' Nothing has been charged.', 'err');
@@ -1377,11 +1274,11 @@
 
       return '<div class="card">' +
         '<div class="booking-done">&#10003;</div>' +
-        '<h2 style="margin:0 0 4px">Your appointment is scheduled</h2>' +
+        '<h2 class="booking-heading" style="margin:0 0 4px">Your appointment is scheduled</h2>' +
         '<p class="muted" style="margin:0 0 14px">with ' +
         esc(clinician.professionalTitle) + ' ' + esc(clinician.displayName) + '</p>' +
         whenHTML(booking, clinician) +
-        '<p class="muted small">' + esc(clinician.consultationMinutes) +
+        '<p class="booking-next muted small">' + esc(clinician.consultationMinutes) +
         ' minutes online. We have emailed ' + esc(clinician.displayName) +
         ' an invitation for this time; you will hear from us as soon as they accept it, ' +
         'and the meeting link arrives with that confirmation.</p>' +
@@ -1391,8 +1288,8 @@
         '</div>';
     };
 
-    // Retrying rather than unwinding: the slot is claimed, both ids are settled and
-    // every write in the sequence is idempotent, so the same run finishes the job.
+    // Retrying rather than unwinding: createBooking finishes or returns whatever the
+    // first attempt left, so the same request finishes the job.
     document.addEventListener('click', function (e) {
       if (!e.target || !e.target.closest || !e.target.closest('.booking-retry')) return;
       var held = window.heldBooking();
@@ -1419,9 +1316,9 @@
 
     // ------------------------------------------------- accept and decline
 
-    // Answering an invitation, from the dashboard. The clinician is an owner of both
-    // rows, so both writes are theirs to make and no server-side code is needed for the
-    // decision itself — only for its consequences, which is why the refund is not here.
+    // Answering an invitation, from the dashboard. The clinician owns both rows, so both
+    // writes are theirs to make and no server-side code is needed for the decision itself —
+    // only for its consequences, which is why the refund is not here.
     function apptRow(node) { return node.closest('.appt-row'); }
 
     function apptMessage(row, text, className) {
@@ -1477,10 +1374,8 @@
         });
     }
 
-    // Deleting the row rather than setting it back to 'open': an 'open' slot stays
-    // owned by this appointment's two parties, so the next patient's create would
-    // collide on the derived id and they could neither take it nor update it. Removing
-    // it is what actually makes the instant bookable again. Nothing is lost — the
+    // Deleting the row is what makes the instant bookable again: its id is derived from the
+    // time, so while it exists nobody else can be given that time. Nothing is lost — the
     // declined Appointment keeps its own startAt and endAt.
     function releaseSlot(s, row) {
       var slotId = row.dataset.timeSlotId;
@@ -2004,7 +1899,7 @@
         <model-viewer
           model-type="Clinician"
           model-id="{{clinicianId}}"
-          model-fields="displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
+          model-fields="accountId,displayName,professionalTitle,timezone,priceAmount,consultationMinutes"
         >
           <template slot="item">
             <p class="small"><a href="#/p/{{Clinician.id}}">&larr; Back to the profile</a></p>
@@ -2027,12 +1922,13 @@
                 class="avail-source"
                 collection-type="Availability"
                 type-alias="Avail"
-                collection-fields="kind,active,startMinuteOfWeek,endMinuteOfWeek,date,startMinuteOfDay,endMinuteOfDay,effectiveFrom,effectiveUntil"
+                collection-fields="accountId,kind,active,startMinuteOfWeek,endMinuteOfWeek,date,startMinuteOfDay,endMinuteOfDay,effectiveFrom,effectiveUntil"
                 collection-view="clinicianView"
                 collection-view-params="clinicianId={{Clinician.id}}"
                 collection-view-primary-fields="clinicianId"
                 collection-page-size="200"
                 data-clinician-id="{{Clinician.id}}"
+                data-account-id="{{Clinician.accountId}}"
                 data-name="{{Clinician.displayName}}"
                 data-zone="{{Clinician.timezone}}"
                 data-minutes="{{Clinician.consultationMinutes}}"
@@ -2043,7 +1939,7 @@
                     class="slot-source"
                     collection-type="TimeSlot"
                     type-alias="Taken"
-                    collection-fields="startAt,status"
+                    collection-fields="startAt,endAt,status"
                     collection-view="clinicianRangeView"
                     collection-view-params="{{slotWeekParams(Clinician.id, 0)}}"
                     collection-view-primary-fields="clinicianId"
@@ -2199,8 +2095,7 @@
     </template>
 
     <!-- Where Pin's redirect will land once the hosted-field checkout exists. The
-         Appointment row is written here, by the patient's own browser, because there is
-         no server-side code in the booking path to write it instead. -->
+         booking is made from here, by asking the createBooking cloud function. -->
     <template slot="page" route-path="/booking/confirmed/:clinicianId" no-auth-redirect="/browse" auto-reset-window-scroll>
       <div class="wrap">
         <model-viewer

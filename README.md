@@ -92,10 +92,13 @@ decide about themselves is kept out of reach at the record level:
 - `emailVerified`, `ratingAverage`, `ratingCount` and `payoutStatus` on `Clinician` are blocked for
   users too.
 
-- **`Appointment`** cannot be created by any user, only by the `createBooking` cloud function. It
-  takes the patient from the JWT and the practitioner, price and length from the `Clinician` record,
-  so none of them can be forged. The clinician owns the record and is the only one who can update
-  it, and then only `status`, `inviteRespondedAt` and `declineReason`; the patient can read it.
+- **`TimeSlot`** and **`Appointment`** cannot be created by any user, only by the `createBooking`
+  cloud function. It takes the patient from the JWT and the practitioner, price and length from the
+  `Clinician` record, and checks the time against the practitioner's hours and other bookings, so
+  none of them can be forged. The clinician owns both records. They can delete a slot, which is what
+  releases the time, and can update only `status`, `inviteRespondedAt` and `declineReason` on an
+  appointment. The patient can read the appointment. Anyone can read a slot, so it never says who
+  the patient is.
 
 Uploads (`Document.document`, `Clinician.photo`) are limited by a `regex` on the field to PDF, PNG,
 JPEG and WebP. They are served from the same origin as the app, so a file able to run script could
@@ -228,7 +231,11 @@ The page therefore binds two collections:
 | | |
 | --- | --- |
 | `Availability` via `clinicianView` | The weekly pattern, blackouts and one-off openings. A handful of rows, fetched once |
-| `TimeSlot` via `clinicianRangeView`, `status contains held\|booked` | The times already taken, for the displayed week only. Subtracted from the computed set |
+| `TimeSlot` via `clinicianRangeView`, `status contains held\|booked` | The times already taken, for the displayed week only. Anything overlapping one is dropped from the computed set |
+
+Any user can still create an `Availability` block naming somebody else's profile, so the calendar and
+`createBooking` both ignore blocks whose `accountId` is not the practitioner's. `Clinician.utcHours`,
+which search uses, does not.
 
 Expansion is DST-correct: each block is walked over the clinician's own calendar dates and each
 local time is converted with the offset *at that instant*, re-read once because the first lookup
@@ -272,7 +279,7 @@ and saying what you need all happen without one:
 | **1 · Request this time** | The selection is written to `localStorage` and, if the patient is already signed in, the page goes straight to step 3 |
 | **2 · Log in or register** | Two `oauth-link`s revealed under the form, the same pair as clinician onboarding, the register one carrying `&prompt=create` |
 | **3 · `#/booking/payment/:clinicianId`** | What it costs and who for, and a link out to `PIN_PAYMENTS_URL` |
-| **4 · `#/booking/confirmed/:clinicianId`** | Claims the `TimeSlot`, then calls the `createBooking` and `appointmentInvite` cloud functions |
+| **4 · `#/booking/confirmed/:clinicianId`** | Calls the `createBooking` and `appointmentInvite` cloud functions |
 
 **The selection has to survive leaving the origin, and also leaving the tab.** Keycloak redirects
 to the bare page URL, so the round trip is a fresh page load and no component state outlives it.
@@ -317,9 +324,21 @@ it survives the fact that Pin keeps webhook records for only 30 days.
 
 The two rows themselves are real. The `TimeSlot` is what takes the time out of every other
 patient's calendar, and `status: 'pending_clinician'` is what puts the appointment on the
-practitioner's dashboard. The slot is claimed by the patient's browser, which raises the obvious
-question; the appointment is then written by `createBooking`, which checks the slot rather than
-trusting it and takes everything that matters from the server's own records.
+practitioner's dashboard. `createBooking` writes both; the browser only says which practitioner,
+which start time, and the patient's own details.
+
+### Checking that a time is really open
+
+`createBooking` refuses a time which the practitioner's `Availability` does not offer, which overlaps
+another booking, or which is less than an hour or more than 61 days away. The page offers two hours
+and 60 days; the difference is time to finish the form, and timezones.
+
+Its `offers` function and the page's `instantsFrom` apply the same rules and must be changed together.
+`test-create-booking.mjs` runs both over a year in fourteen timezones and fails if they differ.
+
+The sandbox has no timezone database, so `create-cloud-functions.py` writes a table of every zone's
+UTC offsets for the next ten years into the function. **Run that script and deploy again when a
+country changes its daylight saving rules**, or bookings there will be refused or checked an hour out.
 
 ### The double-booking race, without a single writer
 
@@ -335,15 +354,14 @@ So the slot's id is **derived** from the pair rather than random:
 id = uuidv5("6f8c1e5a-3b47-4d2e-9a10-5c7e2d9f4b83", clinicianId + ":" + startAt)
 ```
 
-Two browsers racing for the same instant compute the same id, both attempt the create, and the
+Two calls racing for the same instant compute the same id, both attempt the create, and the
 database lets exactly one through — the other comes back with *Duplicate primary key `id`*. The
 constraint is enforced by the store rather than by whoever happens to be writing, which is why it
-keeps holding however many browsers and cloud functions are in flight at once.
+keeps holding however many calls are in flight at once.
 
-**The create is the lock.** The losing browser reads the row only to decide what to *say* — ours
-already (a reload mid-flight), held or booked by someone else ("taken while you were paying"), or
-released by an earlier cancellation and not this browser's to reuse. Reading first to decide
-whether to write would reopen the exact window the derived id closes.
+The id only catches an equal start. Two times can overlap without one if the practitioner has changed
+their hours or the length of a consultation, so the function also looks for overlapping slots, before
+it creates its own and again after.
 
 This is a protocol, not an implementation detail: anything else which creates a slot must derive
 the id identically or the constraint is silently gone. The name is exactly
@@ -351,29 +369,17 @@ the id identically or the constraint is silently gone. The name is exactly
 fixed forever — changing it orphans every slot ever written. It is plain RFC 4122 v5, verified
 against Python's `uuid.uuid5`, so any off-the-shelf implementation agrees with it.
 
-Cloud functions are the exception which proves the rule: the sandbox has no SHA-1, so a function
-*cannot* derive one of these ids. It does not need to — slots are only ever created by the
-booking page, and everything server-side reaches a slot through `Appointment.timeSlotId` or the
-`clinicianIdStartAt` index. Keep it that way; a function that needs to create a slot is a function
-that needs this derivation hand-written first.
+The sandbox has no SHA-1, so `createBooking` carries its own.
 
 Saasufy validates record ids as UUIDs but no longer pins the version, which is what makes this
 possible; an earlier v4-only check is why the first cut of this flow had no race protection at all.
 
-A derived id is of course guessable, but nothing rests on it being secret: `TimeSlot` is
-`accessRead: allow`, so the rows are public anyway, and what lets a patient block a time is being
-allowed to create the row at all, not the shape of its id.
+A derived id is of course guessable, but nothing rests on it being secret: only `createBooking` can
+create a slot.
 
-Writing from the browser also means both parties own both rows — `accountId` holds the patient's
-and the clinician's ids, comma-separated, with `accessEnableMultipleOwners` on `TimeSlot` as well
-as `Appointment`. The patient has to be an owner to create the slot at all; the clinician still
-needs update rights to cancel it.
-
-This is also why a released slot is **deleted** rather than set back to `open`. An `open` row
-survives still owned by its original two parties, so the next patient's create collides on the
-derived id and they can neither take the row nor update it: the time would show as free and refuse
-to be booked. Removing it is what actually frees the instant, and nothing is lost — the
-`Appointment` keeps its own `startAt` and `endAt`. Declining does exactly this (see below).
+A released slot is **deleted** rather than set back to `open`, because while a row exists nobody else
+can be given that id. Nothing is lost — the `Appointment` keeps its own `startAt` and `endAt`.
+Declining does exactly this (see below).
 
 ### Retrying rather than unwinding
 
@@ -381,29 +387,17 @@ Nothing is written until the patient has been through payment, and then the two 
 together — slot first, because claiming the time is what the race turns on. Which leaves one
 window: the slot is claimed and the `Appointment` write fails.
 
-That failure is **not** compensated by deleting the slot. A delete-on-failure means a sequence
-whose correctness depends on the cleanup also succeeding, and the cleanup runs in exactly the
-conditions that just proved unreliable — a closing tab, a dropped socket. So the page keeps the
-time and offers **Try again**, and every write in the sequence is built to be run twice:
+That failure is **not** compensated by deleting the slot, because the cleanup would run in exactly the
+conditions that just proved unreliable. Instead the page offers **Try again**, and asking again is safe:
 
 | | |
 | --- | --- |
-| The slot | Derived id. A second attempt collides, reads the row, finds it is ours, and continues |
-| The appointment | Its id is written onto the slot *before* it exists, so a retry of `createBooking` finds it rather than minting a second one |
+| A slot with no appointment | The slot names its appointment's id *before* that exists. Whichever call creates it has the booking; everyone else is told the time is taken |
 | A lost answer | Calling `createBooking` again returns the booking which already landed |
 
-The `Appointment` id being a forward reference on the slot row looks odd and is the point: it is
-what makes the retry land on the booking already in progress.
-
-The one failure this cannot absorb is the patient closing the tab and never coming back, which
-leaves a `booked` slot with no appointment against it. The schema makes that visible — a
-`TimeSlot` whose `appointmentId` names nothing — so a scheduled sweep can reclaim it, and until
-then it is one stale row rather than a wrong answer to anybody. That sweep is the clearest first
-job for a `ScheduledTask`.
-
-Validation is also pulled forward for this reason: `intakeReason` is capped at 500 characters by
-the schema, so the form caps and checks it too. The only likely non-race failure should not be
-discovered halfway through writing a booking.
+The one failure this cannot absorb is the patient never coming back, which leaves a `booked` slot
+whose `appointmentId` names nothing. A scheduled sweep could reclaim it; until then it is one stale
+row rather than a wrong answer to anybody.
 
 The patient's first booking also seeds their `Patient` record, so their dashboard has something to
 edit. It reads before it writes: a name they have since corrected there is theirs, and this
@@ -490,7 +484,7 @@ or anywhere else, so a page always opens on **Coming up**.
 
 A practitioner answers a request from their own dashboard. No server-side code is involved in the
 decision, because there is nothing privileged about it: the clinician is the only party who may
-update the appointment and is an owner of the slot, so both writes are theirs to make.
+update the appointment and owns the slot, so both writes are theirs to make.
 
 - **Accept** writes `status: 'confirmed'` and stamps `inviteRespondedAt`.
 - **Decline** offers a reason, writes `status: 'declined'` with it, and then deletes the
@@ -518,7 +512,7 @@ should be deciding a refund.
 | --- | --- |
 | `index.html` | The whole frontend — a single-page app built from Saasufy components, no build step |
 | `create-schema.py` | Creates/updates the Saasufy collections, indexes, views and access rules. Idempotent — safe to re-run, then deploy |
-| `create-cloud-functions.py` | Creates/updates the Saasufy cloud functions. Idempotent; a function's name cannot change, so it matches on name and replaces the code. Deploy afterwards — functions are read only at service startup |
+| `create-cloud-functions.py` | Creates/updates the Saasufy cloud functions. Idempotent; a function's name cannot change, so it matches on name and replaces the code. Also builds the timezone table. Deploy afterwards — functions are read only at service startup |
 | `migrate-credentials-to-documents.py` | Copies every `Credential` record into `Document`, preserving ids. Idempotent; `--dry-run` reports without writing. Kept until `Credential` is dropped |
 | `migrate-qualificationname-to-documentname.py` | Copies `Document.qualificationName` into `documentName`. Idempotent; `--dry-run` reports without writing |
 | `migrate-availability-to-minute-of-week.py` | Converts `Availability` rows still on the dropped `(dayOfWeek, startMinute, endMinute)` triple to `startMinuteOfWeek` / `endMinuteOfWeek`, and fills in `utcHourKeys`. Idempotent; `--dry-run` reports without writing |
@@ -528,7 +522,7 @@ should be deciding a refund.
 | `seed-practitioners.py` | Seeds ten sample practitioners and their weekly availability, spread across regions, specialisations and times of day |
 | `dev-access.py` | Temporarily relaxes write access for local development; `restore` puts the real rules back |
 | `test-access-control.py` | Acts as a temporary clinician, patient and reviewer against the deployed service and asserts that only the reviewer can approve or list, and that nobody can pay themselves. Exits 1 on failure; deletes everything it creates |
-| `test-create-booking.mjs` | Runs the `createBooking` code from `create-cloud-functions.py` against in-memory records, honest and hostile. Needs Node but no network; exits 1 on failure |
+| `test-create-booking.mjs` | Runs the `createBooking` code from `create-cloud-functions.py` against in-memory records, honest and hostile, and compares the times it accepts with the ones the page offers. Needs Node and Python but no network; exits 1 on failure |
 | `deploy.py` | Rewrites the dev URLs in `index.html` to the deployed URL and uploads it to Saasufy's file hosting. Minifies only if needed to stay under the API's 1,000,000-byte request-body limit, which base64 hits well before the field's own `max`; `--dry-run` reports without uploading. Files under `assets/` (except `assets/work-files/`) are uploaded first as `Asset` records, and each `assets/<path>` reference in the uploaded page is rewritten to the hosted `/files/Asset/:id/file` URL; the source keeps its relative paths |
 | `config.json` | Deployment target — the source file, the dev URL to replace and the `files/` URL the app is served from |
 | `.saasufy-api-key` | Saasufy admin credential (gitignored) |
