@@ -9,6 +9,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 KEY = open(os.path.join(ROOT, '.saasufy-api-key')).read().strip()
 ACCOUNT = open(os.path.join(ROOT, '.saasufy-dev-account')).read().strip()
 SVC = 'https://saasufy.com/sid8016/api'
+ADMIN_GROUP_ID = '620af869-cb09-4a20-bcf4-ed10510b3367'   # see create-schema.py
 
 def call(m, path, body=None, qs=''):
     u = f'{SVC}/{path}' + (('?' + qs) if qs else '')
@@ -33,7 +34,7 @@ def wipe(model):
 
 
 print('wiping existing dev data...')
-for m in ('Document','Availability','TimeSlot','Clinician'):
+for m in ('Document','Availability','TimeSlot','ClinicianAdminSettings','Clinician'):
     print(f'  {m}: removed {wipe(m)}')
 
 print('\nseeding demo clinician...')
@@ -54,6 +55,9 @@ clin = call('POST', 'Clinician', dict(
     listingStatus='listed', emailVerified=True, payoutStatus='none'))
 if str(clin).startswith('ERR'): raise SystemExit(f'clinician seed failed: {clin}')
 print('  clinician id:', clin)
+r = call('POST', 'ClinicianAdminSettings', dict(id=clin, clinicianId=clin,
+         groupId=ADMIN_GROUP_ID, listingStatus='listed'))
+if str(r).startswith('ERR'): print('  admin settings:', r)
 
 print('\nseeding documents...')
 for t, inst, qual, yr, st, note in [

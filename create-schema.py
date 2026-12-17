@@ -2,7 +2,8 @@
 """Create the ConnectNatural schema in Saasufy. Idempotent: re-running updates in place."""
 import json, urllib.request, urllib.parse, sys, os
 
-KEY = open('/home/jon/Work/mynaturalclinic/.saasufy-api-key').read().strip()
+ROOT = os.path.dirname(os.path.abspath(__file__))
+KEY = open(os.path.join(ROOT, '.saasufy-api-key')).read().strip()
 BASE = 'https://saasufy.com/api'
 
 def call(method, path, body=None):
@@ -230,7 +231,8 @@ print('== Clinician ==')
 # groupMemberships contains the record's groupId. Practitioners keep editing their
 # own profile; admin-group members can edit any profile and can see the fields that
 # are field-level `restrict` (contactEmail, payout details), because field-level
-# restrict reuses the same check.
+# restrict reuses the same check. For the same reason a field here cannot be writable
+# by admins only: what reviewers decide lives in ClinicianAdminSettings instead.
 m = model('Clinician', 2, accessCreate='restrict', accessRead='allow',
           accessUpdate='restrict', accessDelete='block',
           accessReadTokenAuthField='groupMemberships', accessReadModelAuthField='groupId',
@@ -255,7 +257,7 @@ fields(m, 'Clinician', [
     {'name': 'priceCurrency', 'type': S, 'max': 3, 'uppercase': True, 'defaultValue': 'AUD'},
     {'name': 'listingStatus', 'type': S, 'enum': 'draft,pending_review,listed,suspended',
      'defaultValue': 'draft'},
-    {'name': 'listingNote', 'type': S, 'max': 2000},
+    {'name': 'listingNote', 'type': S, 'max': 2000, 'allowNull': True},
     {'name': 'contactEmail', 'type': S, 'email': True, 'max': 254},
     {'name': 'pinRecipientToken', 'type': S, 'max': 200},
     {'name': 'payoutAccountLast4', 'type': S, 'max': 4},
@@ -307,12 +309,18 @@ field_access(m, {
     'contactEmail':       {'accessRead': 'restrict', 'accessUpdate': 'restrict'},
     # A rejection reason is for the practitioner and the admin group, not the public;
     # the rest of the record is world-readable.
-    'listingNote':        {'accessRead': 'restrict'},
+    # Both are copied here from ClinicianAdminSettings by the listingDecision aggregation.
+    'listingNote':        {'accessRead': 'restrict', 'accessCreate': 'block',
+                           'accessUpdate': 'block', 'accessDelete': 'block'},
+    'listingStatus':      {'accessCreate': 'block', 'accessUpdate': 'block',
+                           'accessDelete': 'block'},
     'pinRecipientToken':  {'accessRead': 'restrict'},
     'payoutAccountLast4': {'accessRead': 'restrict'},
-    'payoutStatus':       {'accessRead': 'restrict'},
+    'payoutStatus':       {'accessRead': 'restrict', 'accessCreate': 'block',
+                           'accessUpdate': 'block'},
+    # System-maintained: never written by a client.
     **{f: {'accessCreate': 'block', 'accessUpdate': 'block'} for f in (
-        'utcHours', 'availabilityCount')},
+        'utcHours', 'availabilityCount', 'emailVerified', 'ratingAverage', 'ratingCount')},
 })
 
 print('== Group / GroupMembership ==')
@@ -335,9 +343,39 @@ fields(m, 'GroupMembership', [
     {'name': 'accountId', 'type': S},
 ])
 
+print('== ClinicianAdminSettings ==')
+# What the admin group controls about a Clinician. One record per practitioner, whose
+# id IS the Clinician id, so there can never be two conflicting decisions; the
+# listingDecision aggregation at the end of this file copies it onto the Clinician.
+#
+# groupId is an enum of the one admin group on purpose. Any user may create a Group of
+# their own, and without this could create a record under it and approve themselves.
+m = model('ClinicianAdminSettings', 12, accessCreate='restrict', accessRead='restrict',
+          accessUpdate='restrict', accessDelete='block',
+          accessTokenAuthField='groupMemberships', accessModelAuthField='groupId')
+fields(m, 'ClinicianAdminSettings', [
+    {'name': 'id', 'type': S},
+    {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},   # same as id
+    {'name': 'groupId', 'type': S, 'required': True, 'enum': ADMIN_GROUP_ID},
+    {'name': 'listingStatus', 'type': S, 'required': True,
+     'enum': 'draft,pending_review,listed,suspended'},
+    {'name': 'listingNote', 'type': S, 'max': 2000, 'allowNull': True},
+])
+views(m, [
+    # groupId is a param because a view over a `restrict` model is only readable if one
+    # of its params matches the model auth field.
+    {'name': 'clinicianView', 'paramFields': 'clinicianId,groupId',
+     'primaryFields': 'clinicianId,groupId',
+     'transformIndex': 'clinicianId', 'transformIndexOperation': 'equals',
+     'transformIndexOperationInputA': '$paramFields.clinicianId',
+     'transformFilterType': 'basic', 'transformFilterField': 'groupId',
+     'transformFilterOperation': '=', 'transformFilterOperationInput': '$paramFields.groupId'},
+])
+
 print('== Document ==')
-# Read and update of the sensitive parts are gated on membership of the admin
-# group; create and delete stay with the owning practitioner. groupId carries the
+# Only the admin group may update a document: the general auth pair is the group, and
+# it is an action-specific pair which lets the owning practitioner create and delete.
+# Replacing a file therefore means deleting it and submitting again, as pending. groupId carries the
 # admin group id via defaultValue and is create/update-blocked for clients, so a
 # practitioner cannot repoint it at a group they own and approve themselves.
 # Replaced the Credential model; do not reintroduce a Credential block here, a run
@@ -348,7 +386,7 @@ m = model('Document', 3, accessCreate='restrict', accessRead='allow',
           accessUpdateTokenAuthField='groupMemberships', accessUpdateModelAuthField='groupId',
           accessCreateTokenAuthField='accountId', accessCreateModelAuthField='accountId',
           accessDeleteTokenAuthField='accountId', accessDeleteModelAuthField='accountId',
-          **OWNER)
+          accessTokenAuthField='groupMemberships', accessModelAuthField='groupId')
 fields(m, 'Document', [
     {'name': 'accountId', 'type': S, 'required': True, 'max': 36},
     {'name': 'clinicianId', 'type': S, 'required': True, 'max': 36},
@@ -390,8 +428,10 @@ field_access(m, {
     # that must stay private.
     'document':           {'accessRead': 'allow'},
     'registrationNumber': {'accessRead': 'restrict'},   # admin group only
-    'reviewNote':         {'accessRead': 'allow'},      # addressed to the practitioner
-    'reviewStatus':       {'accessRead': 'allow'},
+    # Blocked on create so every document starts as pending.
+    'reviewNote':         {'accessRead': 'allow', 'accessCreate': 'block'},   # addressed to the practitioner
+    'reviewStatus':       {'accessRead': 'allow', 'accessCreate': 'block'},
+    'reviewedAt':         {'accessCreate': 'block'},
 })
 
 print('== Availability ==')
@@ -682,6 +722,18 @@ agg_rules(a, 'AggregationAggregateRule', ['sourceField', 'operation'], [
     {'sourceField': 'utcHourKeys', 'operation': 'join', 'stringOperand': ',',
      'targetField': 'utcHours'},
     {'sourceField': 'id', 'operation': 'count', 'targetField': 'availabilityCount'},
+])
+
+print('== ClinicianAdminSettings -> Clinician aggregation ==')
+# One source record per Clinician, so 'join' just copies the value across. A Clinician
+# with no settings record is left alone and keeps the default, draft.
+a = aggregation('listingDecision', MODELS['Clinician'], MODELS['ClinicianAdminSettings'],
+                useGroupAsId=True, updateOnly=True, disablePurge=True)
+agg_rules(a, 'AggregationGroupRule', ['sourceField'],
+          [{'sourceField': 'id', 'operation': 'exact', 'targetField': 'id'}])
+agg_rules(a, 'AggregationAggregateRule', ['sourceField', 'operation'], [
+    {'sourceField': 'listingStatus', 'operation': 'join', 'targetField': 'listingStatus'},
+    {'sourceField': 'listingNote', 'operation': 'join', 'targetField': 'listingNote'},
 ])
 
 print('== Asset ==')

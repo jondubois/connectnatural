@@ -15,6 +15,7 @@ from tzkeys import weekly_keys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 KEY = open(os.path.join(ROOT, '.saasufy-api-key')).read().strip()
 SVC = 'https://saasufy.com/sid8016/api'
+ADMIN_GROUP_ID = '620af869-cb09-4a20-bcf4-ed10510b3367'   # see create-schema.py
 
 TZ = {'nsw': 'Australia/Sydney', 'vic': 'Australia/Melbourne',
       'qld': 'Australia/Brisbane', 'wa': 'Australia/Perth',
@@ -137,8 +138,18 @@ for (name, title, city, region, topics, price, minutes, langs, bio) in PRACTITIO
 
 print(f'{created} created, {updated} updated')
 
-print('\nseeding weekly availability...')
 clinicians = {c['displayName']: c for c in call('GET', 'Clinician', None, 'pageSize=200').get('data', [])}
+# The listing decision is owned by ClinicianAdminSettings, which shares the Clinician's id.
+for name in (p[0] for p in PRACTITIONERS):
+    if name not in clinicians: continue
+    cid = clinicians[name]['id']
+    body = {'clinicianId': cid, 'groupId': ADMIN_GROUP_ID, 'listingStatus': 'listed'}
+    r = call('GET', f'ClinicianAdminSettings/{cid}')
+    r = (call('POST', 'ClinicianAdminSettings', {'id': cid, **body}) if str(r).startswith('ERR 404')
+         else call('PUT', f'ClinicianAdminSettings/{cid}', body))
+    if str(r).startswith('ERR'): print(f'  {name} admin settings: {r}')
+
+print('\nseeding weekly availability...')
 rows = 0
 for name, blocks in HOURS.items():
     clin = clinicians.get(name)

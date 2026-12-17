@@ -2756,7 +2756,7 @@
                   <p class="muted">Nothing is associated with this account. Create the profile to begin.</p>
                   <collection-adder-form
                     collection-type="Clinician"
-                    model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},listingStatus=draft,priceCurrency=AUD"
+                    model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},priceCurrency=AUD"
                     computable-model-values
                     success-message="Profile created."
                     trim-spaces
@@ -3015,7 +3015,7 @@
               <collection-adder-form
                 class="notice"
                 collection-type="Document"
-                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},clinicianId={{Clinician.id}},reviewStatus=pending"
+                model-values="accountId={{socket.authToken ? socket.authToken.accountId : ''}},clinicianId={{Clinician.id}}"
                 computable-model-values
                 success-message="Submitted for review — it is now in your list above, marked pending. You can add as many documents as you need."
                 trim-spaces
@@ -3273,9 +3273,9 @@
         <h1>Review control panel</h1>
 
         <!-- Membership of the admin Group is what grants access here. The same
-             group id is on every Document, so Saasufy enforces it server-side
-             too: reading the supporting document and updating the review fields
-             both check groupMemberships against Document.groupId. -->
+             group id is on every Document and ClinicianAdminSettings record, so
+             Saasufy enforces it server-side too: updating either one checks
+             groupMemberships against its groupId. -->
         <if-group show-content="{{!(socket.authToken && socket.authToken.groupMemberships && socket.authToken.groupMemberships.includes('620af869-cb09-4a20-bcf4-ed10510b3367'))}}">
           <template slot="content">
             <div class="card">
@@ -3296,8 +3296,7 @@
         <div class="card">
           <div class="sechead"><h2>Practitioner listings</h2></div>
           <div class="sub">Marking a practitioner <code>listed</code> puts them into patient
-            search immediately — search is indexed on this field, so there is nothing else to
-            update.</div>
+            search within a few seconds. Only reviewers can change this.</div>
           <div class="toolbar">
             <input-provider
               type="select"
@@ -3325,14 +3324,53 @@
                   <div class="d small">{{Clinician.contactEmail}}</div>
                 </div>
                 <div style="min-width:210px">
-                  <label class="f" style="margin:0"><span class="lab">Listing status</span>
-                    <model-input type="select" options="draft,pending_review,listed,suspended"
-                      model-type="Clinician" model-id="{{Clinician.id}}"
-                      model-field="listingStatus" show-error-message></model-input></label>
-                  <label class="f" style="margin:8px 0 0"><span class="lab">Note to practitioner</span>
-                    <model-input type="text" model-type="Clinician" model-id="{{Clinician.id}}"
-                      model-field="listingNote" placeholder="Reason, if not listing"
-                      show-error-message></model-input></label>
+                  <!-- The decision is stored on ClinicianAdminSettings, which only the
+                       admin group can write, and copied onto the Clinician by an
+                       aggregation. A new practitioner has no settings record until
+                       their first decision, which is what the no-item form creates;
+                       its id must be the Clinician id. -->
+                  <collection-viewer
+                    collection-type="ClinicianAdminSettings"
+                    type-alias="Settings"
+                    collection-fields="clinicianId"
+                    collection-view="clinicianView"
+                    collection-view-params="clinicianId={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
+                    collection-view-primary-fields="clinicianId,groupId"
+                    collection-page-size="1"
+                  >
+                    <template slot="item">
+                      <label class="f" style="margin:0"><span class="lab">Listing status</span>
+                        <model-input type="select" options="draft,pending_review,listed,suspended"
+                          model-type="ClinicianAdminSettings" model-id="{{Settings.id}}"
+                          model-field="listingStatus" show-error-message></model-input></label>
+                      <label class="f" style="margin:8px 0 0"><span class="lab">Note to practitioner</span>
+                        <model-input type="text" model-type="ClinicianAdminSettings" model-id="{{Settings.id}}"
+                          model-field="listingNote" placeholder="Reason, if not listing"
+                          show-error-message></model-input></label>
+                    </template>
+                    <template slot="no-item">
+                      <collection-adder-form
+                        collection-type="ClinicianAdminSettings"
+                        model-values="id={{Clinician.id}},clinicianId={{Clinician.id}},groupId=620af869-cb09-4a20-bcf4-ed10510b3367"
+                        trim-spaces
+                        show-field-errors
+                      >
+                        <div slot="message"></div>
+                        <label class="f" style="margin:0"><span class="lab">Listing status</span>
+                          <select name="listingStatus">
+                            <option value="draft">draft</option>
+                            <option value="pending_review">pending_review</option>
+                            <option value="listed">listed</option>
+                            <option value="suspended">suspended</option>
+                          </select></label>
+                        <label class="f" style="margin:8px 0 0"><span class="lab">Note to practitioner</span>
+                          <input type="text" name="listingNote" maxlength="2000" placeholder="Reason, if not listing"></label>
+                        <input class="btn" style="margin-top:8px" type="submit" value="Save decision">
+                      </collection-adder-form>
+                    </template>
+                    <template slot="error"><div class="err">{{$Settings.error.message}}</div></template>
+                    <div slot="viewport"></div>
+                  </collection-viewer>
                 </div>
               </div>
             </template>

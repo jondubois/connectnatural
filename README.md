@@ -77,6 +77,25 @@ A mismatch here fails *after* a successful Keycloak sign-up: Keycloak redirects 
 page with no error. The registered value uses a `*` wildcard so both `/` and `/index.html` are
 accepted, but the value the app **sends** must be a concrete URL.
 
+## Who may approve what
+
+Saasufy cannot give one field a narrower owner than its record, so anything a practitioner must not
+decide about themselves is kept out of reach at the record level:
+
+- **`Document`** can be updated only by the admin group. The practitioner may create and delete, so
+  replacing a file means submitting it again, and every document starts as `pending`.
+- **`ClinicianAdminSettings`** holds the listing decision (`listingStatus`, `listingNote`) and is
+  readable and writable only by the admin group. Its id is the `Clinician` id, so there is exactly
+  one per practitioner. The `listingDecision` aggregation copies both fields onto `Clinician`, where
+  they are blocked for every user; change the settings record, never the `Clinician`. Its `groupId`
+  is an enum of the one admin group, because any user may create a group of their own.
+- `emailVerified`, `ratingAverage`, `ratingCount` and `payoutStatus` on `Clinician` are blocked for
+  users too.
+
+**Still open:** either party to an `Appointment` can write its payment fields (`paymentStatus`,
+`amount`, `payoutStatus`, `clinicianPayout`). Close this before taking real payments.
+`test-access-control.py` covers all of the above, and fails on those four until then.
+
 ## Searching by availability
 
 Every stored *instant* is UTC (`TimeSlot.startAt`), but a weekly rule is not an instant — "every
@@ -482,10 +501,12 @@ should be deciding a refund.
 | `migrate-credentials-to-documents.py` | Copies every `Credential` record into `Document`, preserving ids. Idempotent; `--dry-run` reports without writing. Kept until `Credential` is dropped |
 | `migrate-qualificationname-to-documentname.py` | Copies `Document.qualificationName` into `documentName`. Idempotent; `--dry-run` reports without writing |
 | `migrate-availability-to-minute-of-week.py` | Converts `Availability` rows still on the dropped `(dayOfWeek, startMinute, endMinute)` triple to `startMinuteOfWeek` / `endMinuteOfWeek`, and fills in `utcHourKeys`. Idempotent; `--dry-run` reports without writing |
+| `migrate-listing-to-admin-settings.py` | Creates the `ClinicianAdminSettings` record for any `Clinician` without one, from its current listing. Idempotent; reports only unless run with `--apply` |
 | `seed-dev-data.py` | Seeds the topic vocabulary and a demo practitioner for local development |
 | `seed-categories.py` | Seeds the `Category` rows behind the `/browse` dropdowns and the profile topic list. Wipes and reseeds, so it is the source of truth for that table |
 | `seed-practitioners.py` | Seeds ten sample practitioners and their weekly availability, spread across regions, specialisations and times of day |
 | `dev-access.py` | Temporarily relaxes write access for local development; `restore` puts the real rules back |
+| `test-access-control.py` | Acts as a temporary clinician, patient and reviewer against the deployed service and asserts that only the reviewer can approve or list, and that nobody can pay themselves. Exits 1 on failure; deletes everything it creates |
 | `deploy.py` | Rewrites the dev URLs in `index.html` to the deployed URL and uploads it to Saasufy's file hosting. Minifies only if needed to stay under the API's 1,000,000-byte request-body limit, which base64 hits well before the field's own `max`; `--dry-run` reports without uploading. Files under `assets/` (except `assets/work-files/`) are uploaded first as `Asset` records, and each `assets/<path>` reference in the uploaded page is rewritten to the hosted `/files/Asset/:id/file` URL; the source keeps its relative paths |
 | `config.json` | Deployment target — the source file, the dev URL to replace and the `files/` URL the app is served from |
 | `.saasufy-api-key` | Saasufy admin credential (gitignored) |
