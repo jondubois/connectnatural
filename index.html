@@ -193,6 +193,12 @@
 
   .row{display:flex;gap:14px;align-items:flex-start;padding:14px 0;border-top:1px solid var(--border)}
   .row:first-child{border-top:0}
+  .booked-card:not(:has(.row,.err)){display:none}
+  .tabs{display:flex;gap:22px;border-bottom:1px solid var(--border);margin:6px 0 4px}
+  .tab{background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:8px 2px;
+       font:inherit;font-weight:600;color:var(--muted);cursor:pointer}
+  .tab:hover{color:inherit}
+  .tab[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent)}
   .row .grow{flex:1;min-width:0}
   .row .t{font-weight:600}
   .row .d{color:var(--muted);font-size:.86rem}
@@ -1572,6 +1578,32 @@
       return (zone && window.zoneClock(startAt, zone)) ||
         window.slotLabel(startAt, endAt);
     };
+
+    // Tabs. Nothing is remembered: a page always opens on the tab its markup selects.
+    // Delegated, because the dashboards are rendered after this runs.
+    function selectTab(tab) {
+      var list = tab.closest('[role=tablist]');
+      list.querySelectorAll('[role=tab]').forEach(function (each) {
+        var on = each === tab;
+        each.setAttribute('aria-selected', on ? 'true' : 'false');
+        each.tabIndex = on ? 0 : -1;
+        list.parentNode.querySelector('#' + each.getAttribute('aria-controls')).hidden = !on;
+      });
+    }
+    document.addEventListener('click', function (e) {
+      var tab = e.target && e.target.closest && e.target.closest('[role=tab]');
+      if (tab) selectTab(tab);
+    });
+    document.addEventListener('keydown', function (e) {
+      var tab = e.target && e.target.closest && e.target.closest('[role=tab]');
+      var step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (!tab || !step) return;
+      var all = Array.from(tab.closest('[role=tablist]').querySelectorAll('[role=tab]'));
+      var next = all[(all.indexOf(tab) + step + all.length) % all.length];
+      e.preventDefault();
+      selectTab(next);
+      next.focus();
+    });
   })();
 </script>
 
@@ -2360,7 +2392,7 @@
                          server-side code; only its consequences do, which is why the
                          refund is not here. -->
                     <div class="card">
-                      <div class="sechead"><h2>Your appointments</h2></div>
+                      <div class="sechead"><h2>Appointments with your patients</h2></div>
                       <!-- appointmentWhen falls back to the browser's zone when the
                            profile has none, so say that rather than leave a blank. -->
                       <if-group show-content="{{!!C.timezone}}">
@@ -2377,89 +2409,223 @@
                         </template>
                         <div slot="viewport"></div>
                       </if-group>
-                      <collection-viewer
-                        collection-type="Appointment"
-                        type-alias="Appt"
-                        collection-fields="startAt,endAt,status,patientName,patientTimezone,intakeReason,declineReason,timeSlotId,clinicianPayout,currency"
-                        collection-view="clinicianView"
-                        collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
-                        collection-view-primary-fields="accountId"
-                        collection-page-size="20"
-                      >
-                        <template slot="item">
-                          <div class="row appt-row"
-                            data-appointment-id="{{Appt.id}}"
-                            data-time-slot-id="{{Appt.timeSlotId}}"
-                          >
-                            <div class="grow">
-                              <div class="t">{{Appt.patientName}}</div>
-                              <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}}</div>
-                              <div class="d">{{Appt.intakeReason}}</div>
+                      <!-- Past rows have no Accept or Decline: a request nobody answered in
+                           time is history. -->
+                      <div class="tabs" role="tablist" aria-label="Appointments with your patients">
+                        <button type="button" class="tab" role="tab" id="patients-upcoming-tab" aria-controls="patients-upcoming" aria-selected="true">Coming up</button>
+                        <button type="button" class="tab" role="tab" id="patients-past-tab" aria-controls="patients-past" aria-selected="false" tabindex="-1">Past</button>
+                      </div>
+                      <div role="tabpanel" id="patients-upcoming" aria-labelledby="patients-upcoming-tab">
+                        <collection-viewer
+                          collection-type="Appointment"
+                          type-alias="Appt"
+                          collection-fields="startAt,endAt,status,patientName,patientTimezone,intakeReason,declineReason,timeSlotId,clinicianPayout,currency"
+                          collection-view="clinicianView"
+                          collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
+                          collection-view-primary-fields="accountId"
+                          collection-page-size="20"
+                        >
+                          <template slot="item">
+                            <div class="row appt-row"
+                              data-appointment-id="{{Appt.id}}"
+                              data-time-slot-id="{{Appt.timeSlotId}}"
+                            >
+                              <div class="grow">
+                                <div class="t">{{Appt.patientName}}</div>
+                                <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}}</div>
+                                <div class="d">{{Appt.intakeReason}}</div>
 
-                              <!-- Only a request actually waiting on them. clinicianView
-                                   re-emits on a status change, so these disappear of
-                                   their own accord once answered — here and in the other
-                                   tab the clinician left open. -->
-                              <if-group show-content="{{Appt.status === 'pending_clinician'}}">
-                                <template slot="content">
-                                  <div class="btn-row appt-actions">
-                                    <button type="button" class="btn appt-accept">Accept</button>
-                                    <button type="button" class="btn sec appt-decline">Decline</button>
-                                  </div>
-                                  <div class="appt-decline-form" hidden>
-                                    <label class="f"><span class="lab">Why are you declining?</span>
-                                      <input type="text" name="declineReason" maxlength="500"
-                                        placeholder="A clash, or outside what I treat">
-                                      <span class="hint">Optional, and the patient sees it.</span></label>
-                                    <div class="btn-row">
-                                      <button type="button" class="btn appt-decline-confirm">Decline this appointment</button>
-                                      <button type="button" class="btn sec appt-decline-cancel">Keep it</button>
+                                <!-- Only a request actually waiting on them. clinicianView
+                                     re-emits on a status change, so these disappear of
+                                     their own accord once answered — here and in the other
+                                     tab the clinician left open. -->
+                                <if-group show-content="{{Appt.status === 'pending_clinician'}}">
+                                  <template slot="content">
+                                    <div class="btn-row appt-actions">
+                                      <button type="button" class="btn appt-accept">Accept</button>
+                                      <button type="button" class="btn sec appt-decline">Decline</button>
                                     </div>
-                                  </div>
-                                </template>
-                                <div slot="viewport"></div>
-                              </if-group>
+                                    <div class="appt-decline-form" hidden>
+                                      <label class="f"><span class="lab">Why are you declining?</span>
+                                        <input type="text" name="declineReason" maxlength="500"
+                                          placeholder="A clash, or outside what I treat">
+                                        <span class="hint">Optional, and the patient sees it.</span></label>
+                                      <div class="btn-row">
+                                        <button type="button" class="btn appt-decline-confirm">Decline this appointment</button>
+                                        <button type="button" class="btn sec appt-decline-cancel">Keep it</button>
+                                      </div>
+                                    </div>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
 
-                              <if-group show-content="{{Appt.status === 'confirmed'}}">
-                                <template slot="content">
-                                  <div class="d">The patient can see this. The meeting link
-                                    follows once video is connected.</div>
-                                </template>
-                                <div slot="viewport"></div>
-                              </if-group>
+                                <if-group show-content="{{Appt.status === 'confirmed'}}">
+                                  <template slot="content">
+                                    <div class="d">The patient can see this. The meeting link
+                                      follows once video is connected.</div>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
 
-                              <if-group show-content="{{Appt.status === 'declined'}}">
-                                <template slot="content">
-                                  <div class="d">The time has been reopened for booking.
-                                    The refund is not automatic yet — it still has to be
-                                    issued in Pin.</div>
-                                  <if-group show-content="{{!!Appt.declineReason}}">
-                                    <template slot="content">
-                                      <div class="d">You gave the reason: {{Appt.declineReason}}</div>
-                                    </template>
-                                    <div slot="viewport"></div>
-                                  </if-group>
-                                </template>
-                                <div slot="viewport"></div>
-                              </if-group>
+                                <if-group show-content="{{Appt.status === 'declined'}}">
+                                  <template slot="content">
+                                    <div class="d">The time has been reopened for booking.
+                                      The refund is not automatic yet — it still has to be
+                                      issued in Pin.</div>
+                                    <if-group show-content="{{!!Appt.declineReason}}">
+                                      <template slot="content">
+                                        <div class="d">You gave the reason: {{Appt.declineReason}}</div>
+                                      </template>
+                                      <div slot="viewport"></div>
+                                    </if-group>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
 
-                              <!-- Progress and errors only. Anything which is true of the
-                                   appointment afterwards is rendered from its status
-                                   above, because answering re-renders this row and would
-                                   wipe a message put here by the click. -->
-                              <div class="appt-msg"></div>
+                                <!-- Progress and errors only. Anything which is true of the
+                                     appointment afterwards is rendered from its status
+                                     above, because answering re-renders this row and would
+                                     wipe a message put here by the click. -->
+                                <div class="appt-msg"></div>
+                              </div>
+                              <div style="text-align:right">
+                                {{{appointmentPill(Appt.status, 'clinician')}}}
+                                <div class="d">${{Appt.clinicianPayout / 100}} {{Appt.currency}} to you</div>
+                              </div>
                             </div>
-                            <div style="text-align:right">
-                              {{{appointmentPill(Appt.status, 'clinician')}}}
-                              <div class="d">${{Appt.clinicianPayout / 100}} {{Appt.currency}} to you</div>
+                          </template>
+                          <template slot="no-item"><div class="empty">Nothing coming up. Patients can only book while your profile is listed.</div></template>
+                          <template slot="loader"><div class="spin">Loading your appointments…</div></template>
+                          <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                          <div slot="viewport"></div>
+                        </collection-viewer>
+                      </div>
+                      <div role="tabpanel" id="patients-past" aria-labelledby="patients-past-tab" hidden>
+                        <collection-viewer
+                          collection-type="Appointment"
+                          type-alias="Appt"
+                          collection-fields="startAt,endAt,status,patientName,intakeReason,declineReason,clinicianPayout,currency"
+                          collection-view="clinicianView"
+                          collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
+                          collection-view-primary-fields="accountId"
+                          collection-page-size="20"
+                        >
+                          <template slot="item">
+                            <div class="row">
+                              <div class="grow">
+                                <div class="t">{{Appt.patientName}}</div>
+                                <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}} ({{C.timezone || viewerTimeZone()}})</div>
+                                <div class="d">{{Appt.intakeReason}}</div>
+                                <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
+                                  <template slot="content">
+                                    <div class="d">You gave the reason: {{Appt.declineReason}}</div>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
+                              </div>
+                              <div style="text-align:right">
+                                {{{appointmentPill(Appt.status, 'clinician')}}}
+                                <div class="d">{{/^(declined|expired|cancelled)/.test(Appt.status) ? '' : '$' + Appt.clinicianPayout / 100 + ' ' + Appt.currency + ' to you'}}</div>
+                              </div>
                             </div>
-                          </div>
-                        </template>
-                        <template slot="no-item"><div class="empty">No appointments booked yet. Patients can only book once your profile is listed.</div></template>
-                        <template slot="loader"><div class="spin">Loading your appointments…</div></template>
-                        <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
-                        <div slot="viewport"></div>
-                      </collection-viewer>
+                          </template>
+                          <template slot="no-item"><div class="empty">No past appointments.</div></template>
+                          <template slot="loader"><div class="spin">Loading…</div></template>
+                          <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                          <div slot="viewport"></div>
+                        </collection-viewer>
+                      </div>
+                    </div>
+
+                    <!-- A practitioner can be somebody else's patient. Most never are, so
+                         the stylesheet hides this card until a row (or an error) has
+                         rendered in either tab. The rows match the patient dashboard's
+                         below. -->
+                    <div class="card booked-card">
+                      <div class="sechead"><h2>Appointments you've booked</h2></div>
+                      <div class="sub">Consultations you have booked with other practitioners.</div>
+                      <div class="tabs" role="tablist" aria-label="Appointments you've booked">
+                        <button type="button" class="tab" role="tab" id="booked-upcoming-tab" aria-controls="booked-upcoming" aria-selected="true">Coming up</button>
+                        <button type="button" class="tab" role="tab" id="booked-past-tab" aria-controls="booked-past" aria-selected="false" tabindex="-1">Past</button>
+                      </div>
+                      <div role="tabpanel" id="booked-upcoming" aria-labelledby="booked-upcoming-tab">
+                        <collection-viewer
+                          collection-type="Appointment"
+                          type-alias="Appt"
+                          collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                          collection-view="patientView"
+                          collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
+                          collection-view-primary-fields="accountId"
+                          collection-page-size="20"
+                        >
+                          <template slot="item">
+                            <div class="row">
+                              <div class="grow">
+                                <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
+                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-field="displayName" default-value="This practitioner"></model-text></a></div>
+                                <div class="d"><model-text
+                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-field="professionalTitle"></model-text></div>
+                                <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}} ({{C.timezone || viewerTimeZone()}})</div>
+                                <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
+                                  <template slot="content">
+                                    <div class="d">Reason given: {{Appt.declineReason}}</div>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
+                              </div>
+                              <div style="text-align:right">
+                                {{{appointmentPill(Appt.status, 'patient')}}}
+                                <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
+                              </div>
+                            </div>
+                          </template>
+                          <template slot="no-item"><div class="empty">Nothing coming up.</div></template>
+                          <template slot="loader"><div class="spin">Loading…</div></template>
+                          <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                          <div slot="viewport"></div>
+                        </collection-viewer>
+                      </div>
+                      <div role="tabpanel" id="booked-past" aria-labelledby="booked-past-tab" hidden>
+                        <collection-viewer
+                          collection-type="Appointment"
+                          type-alias="Appt"
+                          collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                          collection-view="patientView"
+                          collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
+                          collection-view-primary-fields="accountId"
+                          collection-page-size="20"
+                        >
+                          <template slot="item">
+                            <div class="row">
+                              <div class="grow">
+                                <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
+                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-field="displayName" default-value="This practitioner"></model-text></a></div>
+                                <div class="d"><model-text
+                                  model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                                  model-field="professionalTitle"></model-text></div>
+                                <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt, C.timezone)}} ({{C.timezone || viewerTimeZone()}})</div>
+                                <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
+                                  <template slot="content">
+                                    <div class="d">Reason given: {{Appt.declineReason}}</div>
+                                  </template>
+                                  <div slot="viewport"></div>
+                                </if-group>
+                              </div>
+                              <div style="text-align:right">
+                                {{{appointmentPill(Appt.status, 'patient')}}}
+                                <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
+                              </div>
+                            </div>
+                          </template>
+                          <template slot="no-item"><div class="empty">No past appointments.</div></template>
+                          <template slot="loader"><div class="spin">Loading…</div></template>
+                          <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                          <div slot="viewport"></div>
+                        </collection-viewer>
+                      </div>
                     </div>
 
                     <div class="card">
@@ -2503,95 +2669,93 @@
                 {{{pendingBookingNotice()}}}
 
                 <div class="card">
-                  <div class="sechead"><h2>Coming up</h2></div>
-                  <collection-viewer
-                    collection-type="Appointment"
-                    type-alias="Appt"
-                    collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
-                    collection-view="patientView"
-                    collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
-                    collection-view-primary-fields="accountId"
-                    collection-page-size="20"
-                  >
-                    <template slot="item">
-                      <!-- The practitioner's name is read from their record rather than
-                           copied onto the booking: a title or a name they correct later
-                           should correct here too. Two model-texts rather than a nested
-                           model-viewer, so .row stays the item's own root element —
-                           .row:first-child is what draws the separators. -->
-                      <div class="row">
-                        <div class="grow">
-                          <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                            model-type="Clinician" model-id="{{Appt.clinicianId}}"
-                            model-field="displayName" default-value="This practitioner"></model-text></a></div>
-                          <div class="d"><model-text
-                            model-type="Clinician" model-id="{{Appt.clinicianId}}"
-                            model-field="professionalTitle"></model-text></div>
-                          <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
-                          <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
-                            <template slot="content">
-                              <div class="d">Reason given: {{Appt.declineReason}}</div>
-                            </template>
-                            <div slot="viewport"></div>
-                          </if-group>
+                  <div class="tabs" role="tablist" aria-label="Your appointments">
+                    <button type="button" class="tab" role="tab" id="mine-upcoming-tab" aria-controls="mine-upcoming" aria-selected="true">Coming up</button>
+                    <button type="button" class="tab" role="tab" id="mine-past-tab" aria-controls="mine-past" aria-selected="false" tabindex="-1">Past</button>
+                  </div>
+                  <div role="tabpanel" id="mine-upcoming" aria-labelledby="mine-upcoming-tab">
+                    <collection-viewer
+                      collection-type="Appointment"
+                      type-alias="Appt"
+                      collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                      collection-view="patientView"
+                      collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'upcoming')}}"
+                      collection-view-primary-fields="accountId"
+                      collection-page-size="20"
+                    >
+                      <template slot="item">
+                        <!-- The practitioner's name is read from their record rather than
+                             copied onto the booking: a title or a name they correct later
+                             should correct here too. Two model-texts rather than a nested
+                             model-viewer, so .row stays the item's own root element —
+                             .row:first-child is what draws the separators. -->
+                        <div class="row">
+                          <div class="grow">
+                            <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
+                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-field="displayName" default-value="This practitioner"></model-text></a></div>
+                            <div class="d"><model-text
+                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-field="professionalTitle"></model-text></div>
+                            <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
+                            <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
+                              <template slot="content">
+                                <div class="d">Reason given: {{Appt.declineReason}}</div>
+                              </template>
+                              <div slot="viewport"></div>
+                            </if-group>
+                          </div>
+                          <div style="text-align:right">
+                            {{{appointmentPill(Appt.status, 'patient')}}}
+                            <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
+                          </div>
                         </div>
-                        <div style="text-align:right">
-                          {{{appointmentPill(Appt.status, 'patient')}}}
-                          <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
+                      </template>
+                      <template slot="no-item"><div class="empty">Nothing booked yet.</div></template>
+                      <template slot="loader"><div class="spin">Loading…</div></template>
+                      <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                      <div slot="viewport"></div>
+                    </collection-viewer>
+                  </div>
+                  <div role="tabpanel" id="mine-past" aria-labelledby="mine-past-tab" hidden>
+                    <collection-viewer
+                      collection-type="Appointment"
+                      type-alias="Appt"
+                      collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
+                      collection-view="patientView"
+                      collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
+                      collection-view-primary-fields="accountId"
+                      collection-page-size="20"
+                    >
+                      <template slot="item">
+                        <div class="row">
+                          <div class="grow">
+                            <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
+                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-field="displayName" default-value="This practitioner"></model-text></a></div>
+                            <div class="d"><model-text
+                              model-type="Clinician" model-id="{{Appt.clinicianId}}"
+                              model-field="professionalTitle"></model-text></div>
+                            <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
+                            <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
+                              <template slot="content">
+                                <div class="d">Reason given: {{Appt.declineReason}}</div>
+                              </template>
+                              <div slot="viewport"></div>
+                            </if-group>
+                          </div>
+                          <div style="text-align:right">
+                            {{{appointmentPill(Appt.status, 'patient')}}}
+                            <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
+                          </div>
                         </div>
-                      </div>
-                    </template>
-                    <template slot="no-item"><div class="empty">Nothing booked yet.</div></template>
-                    <template slot="loader"><div class="spin">Loading…</div></template>
-                    <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
-                    <div slot="viewport"></div>
-                  </collection-viewer>
-                </div>
-
-                <div class="card">
-                  <div class="sechead"><h2>Past</h2></div>
-                  <collection-viewer
-                    collection-type="Appointment"
-                    type-alias="Appt"
-                    collection-fields="startAt,endAt,status,clinicianId,declineReason,amount,currency"
-                    collection-view="patientView"
-                    collection-view-params="{{appointmentParams(socket.authToken ? socket.authToken.accountId : '', 'past')}}"
-                    collection-view-primary-fields="accountId"
-                    collection-page-size="20"
-                  >
-                    <template slot="item">
-                      <!-- The practitioner's name is read from their record rather than
-                           copied onto the booking: a title or a name they correct later
-                           should correct here too. Two model-texts rather than a nested
-                           model-viewer, so .row stays the item's own root element —
-                           .row:first-child is what draws the separators. -->
-                      <div class="row">
-                        <div class="grow">
-                          <div class="t"><a href="#/p/{{Appt.clinicianId}}"><model-text
-                            model-type="Clinician" model-id="{{Appt.clinicianId}}"
-                            model-field="displayName" default-value="This practitioner"></model-text></a></div>
-                          <div class="d"><model-text
-                            model-type="Clinician" model-id="{{Appt.clinicianId}}"
-                            model-field="professionalTitle"></model-text></div>
-                          <div class="d">{{appointmentWhen(Appt.startAt, Appt.endAt)}} ({{viewerTimeZone()}})</div>
-                          <if-group show-content="{{Appt.status === 'declined' && !!Appt.declineReason}}">
-                            <template slot="content">
-                              <div class="d">Reason given: {{Appt.declineReason}}</div>
-                            </template>
-                            <div slot="viewport"></div>
-                          </if-group>
-                        </div>
-                        <div style="text-align:right">
-                          {{{appointmentPill(Appt.status, 'patient')}}}
-                          <div class="d">${{Appt.amount / 100}} {{Appt.currency}}</div>
-                        </div>
-                      </div>
-                    </template>
-                    <template slot="no-item"><div class="empty">No past appointments.</div></template>
-                    <template slot="loader"><div class="spin">Loading…</div></template>
-                    <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
-                    <div slot="viewport"></div>
-                  </collection-viewer>
+                      </template>
+                      <template slot="no-item"><div class="empty">No past appointments.</div></template>
+                      <template slot="loader"><div class="spin">Loading…</div></template>
+                      <template slot="error"><div class="err">{{$Appt.error.message}}</div></template>
+                      <div slot="viewport"></div>
+                    </collection-viewer>
+                  </div>
                 </div>
 
                 <!-- The one thing both dashboards do the same way: your own

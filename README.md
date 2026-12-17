@@ -476,6 +476,12 @@ patient does resembles what a practitioner does: a patient sees appointments com
 ones; a practitioner sees an onboarding checklist, their listing status, their hours and the
 bookings made against them.
 
+A practitioner can also be somebody else's patient. Their dashboard lists what they have booked in a
+card of its own, which is hidden while it is empty.
+
+Every list of appointments has **Coming up** and **Past** tabs. Which one is open is not kept in the URL
+or anywhere else, so a page always opens on **Coming up**.
+
 ## Accepting and declining
 
 A practitioner answers a request from their own dashboard. No server-side code is involved in the
