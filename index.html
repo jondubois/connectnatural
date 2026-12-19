@@ -623,9 +623,9 @@
   // payment page also carries a link onwards to the success page.
   window.PIN_PAYMENTS_URL = 'https://pay.pinpayments.com/s43s/test';
 
-  // Cloud functions are served by the service itself, so this is the same URL in
+  // Cloud functions are served only from the service's own subdomain. It is the same URL in
   // both environments and deploy.py has nothing to rewrite here.
-  window.SAASUFY_FUNCTIONS_URL = 'https://saasufy.com/sid8016/functions';
+  window.SAASUFY_FUNCTIONS_URL = 'https://sid8016.saasufy.com/functions';
 </script>
 
 <!-- Booking calendar — a week of the clinician's open times, read back in the

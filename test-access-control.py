@@ -10,7 +10,7 @@ again, the temporary profile is publicly listed for a moment.
 
     ./test-access-control.py      # exits 1 if any check fails
 """
-import hashlib, json, os, secrets, sys, time, urllib.error, urllib.request, uuid
+import hashlib, json, os, re, secrets, sys, time, urllib.error, urllib.request, uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -25,6 +25,8 @@ ADMIN_API = 'https://saasufy.com/api'
 ADMIN_GROUP_ID = '620af869-cb09-4a20-bcf4-ed10510b3367'   # see create-schema.py
 SERVICE_API = (read('.saasufy-service-url').replace('wss://', 'https://')
                .rstrip('/').removesuffix('/socketcluster') + '/api')
+# Cloud functions answer only on the service's subdomain: https://sidNNNN.saasufy.com/functions
+FUNCTIONS_URL = re.sub(r'^https://([^/]+)/(sid\d+)/api$', r'https://\2.\1/functions', SERVICE_API)
 
 failures = 0
 records = []      # (model, id), deleted at the end
@@ -214,7 +216,7 @@ def run():
         forged, status, _ = create(who, 'Appointment', value)
         refused(label, status, 'Appointment', forged)
     for label, key in (('nobody', ''), ('a made-up token', 'a.b.c'), ('an API key', patient)):
-        status, _ = call(key, 'POST', SERVICE_API.removesuffix('/api') + '/functions/createBooking',
+        status, _ = call(key, 'POST', f'{FUNCTIONS_URL}/createBooking',
                          {'clinicianId': profile, 'startAt': 1})
         check(f'createBooking refuses {label}', status == 401, f'HTTP {status}')
 
